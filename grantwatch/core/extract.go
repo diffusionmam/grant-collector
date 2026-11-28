@@ -46,21 +46,35 @@ func isGenericLabel(s string) bool { return genericLabels[strings.ToLower(string
 // It uses regexes rather than a DOM parser to stay dependency-free; that is
 // enough for the server-rendered listing pages these ministries publish.
 func ExtractLinks(body []byte, base *url.URL, sameHostOnly bool) []Item {
-	doc := noiseRe.ReplaceAllString(string(body), " ")
 	var items []Item
 	index := map[string]int{}
+	add := func(href, title string) {
+		abs, ok := resolve(base, html.UnescapeString(strings.TrimSpace(href)))
+		if !ok || (sameHostOnly && !sameSite(abs, base)) {
+			return
+		}
+		// No label, or a fragment of one like "(State": the file name says more.
+		if title == "" || strings.Count(title, "(") != strings.Count(title, ")") {
+			title = fileTitle(abs)
+		}
+		key := abs.String()
+		if i, dup := index[key]; dup {
+			if len(title) > len(items[i].Title) {
+				items[i].Title = title
+			}
+			return
+		}
+		index[key] = len(items)
+		items = append(items, Item{URL: key, Title: title})
+	}
 
+	doc := noiseRe.ReplaceAllString(string(body), " ")
 	for _, m := range anchorRe.FindAllStringSubmatch(doc, -1) {
 		attrs, inner := m[1], m[2]
 		hm := hrefRe.FindStringSubmatch(attrs)
 		if hm == nil {
 			continue
 		}
-		abs, ok := resolve(base, html.UnescapeString(strings.TrimSpace(firstGroup(hm))))
-		if !ok || (sameHostOnly && !sameSite(abs, base)) {
-			continue
-		}
-
 		title := cleanText(inner)
 		if isGenericLabel(title) {
 			title = ""
@@ -72,21 +86,46 @@ func ExtractLinks(body []byte, base *url.URL, sameHostOnly bool) []Item {
 				}
 			}
 		}
-		if title == "" {
-			title = fileTitle(abs)
+		add(firstGroup(hm), title)
+	}
+	// Pages that link through a JavaScript dropdown, like the PM POSHAN minutes
+	// selector, which runs window.location = "PAB 2026-2027.html".
+	for _, s := range scriptBodyRe.FindAllStringSubmatch(string(body), -1) {
+		for _, m := range jsNavRe.FindAllStringSubmatch(s[1], -1) {
+			add(m[1]+m[2], "")
 		}
+	}
+	disambiguate(items)
+	return items
+}
 
-		key := abs.String()
-		if i, dup := index[key]; dup {
-			if len(title) > len(items[i].Title) {
-				items[i].Title = title
-			}
+var (
+	scriptBodyRe = regexp.MustCompile(`(?is)<script\b[^>]*>(.*?)</script\s*>`)
+	jsNavRe      = regexp.MustCompile(`(?i)\blocation(?:\.href)?\s*=\s*["']([^"']+)["']|\blocation\.(?:assign|replace)\(\s*["']([^"']+)["']`)
+)
+
+// disambiguate adds the file name to links that share a title, such as the
+// one "Minutes of the Meeting of PAB : 2026-27" link per State, so that alerts
+// can tell them apart.
+func disambiguate(items []Item) {
+	count := map[string]int{}
+	for _, it := range items {
+		count[strings.ToLower(it.Title)]++
+	}
+	for i, it := range items {
+		if count[strings.ToLower(it.Title)] < 2 {
 			continue
 		}
-		index[key] = len(items)
-		items = append(items, Item{URL: key, Title: title})
+		u, err := url.Parse(it.URL)
+		if err != nil {
+			continue
+		}
+		ft := fileTitle(u)
+		if ft == "" || strings.Contains(ft, "://") || strings.Contains(strings.ToLower(it.Title), strings.ToLower(ft)) {
+			continue
+		}
+		items[i].Title = it.Title + " – " + ft
 	}
-	return items
 }
 
 // ParseRSS reads an RSS 2.0 feed.

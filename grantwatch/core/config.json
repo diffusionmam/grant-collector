@@ -81,14 +81,46 @@
       ]
     },
     {
-      "name": "moe-pm-poshan-pab",
-      "ministry": "Ministry of Education (PM POSHAN)",
+      "name": "moe-pm-poshan-pab-main",
+      "ministry": "Ministry of Education (PM POSHAN PAB)",
       "url": "https://pmposhan.education.gov.in/PAB_PM_POSHAN.html",
       "same_host_only": true,
-      "keywords": [
-        "pab", "minutes", "approval", "approved", "grant", "sanction", "release", "instalment",
-        "installment", "central assistance", "अनुदान", "स्वीकृति"
-      ]
+      "match_all": true
+    },
+    {
+      "name": "moe-pm-poshan-pab-2026-27",
+      "ministry": "Ministry of Education (PM POSHAN PAB 2026-27)",
+      "url": "https://pmposhan.education.gov.in/PAB%202026-2027.html",
+      "same_host_only": true,
+      "match_all": true
+    },
+    {
+      "name": "moe-pm-poshan-pab-2025-26",
+      "ministry": "Ministry of Education (PM POSHAN PAB 2025-26)",
+      "url": "https://pmposhan.education.gov.in/PAB%202025-2026.html",
+      "same_host_only": true,
+      "match_all": true
+    },
+    {
+      "name": "moe-pm-poshan-pab-2024-25",
+      "ministry": "Ministry of Education (PM POSHAN PAB 2024-25)",
+      "url": "https://pmposhan.education.gov.in/PAB%202024-2025.html",
+      "same_host_only": true,
+      "match_all": true
+    },
+    {
+      "name": "moe-pm-poshan-pab-2023-24",
+      "ministry": "Ministry of Education (PM POSHAN PAB 2023-24)",
+      "url": "https://pmposhan.education.gov.in/PAB%202023-2024.html",
+      "same_host_only": true,
+      "match_all": true
+    },
+    {
+      "name": "moe-pm-poshan-pab-2022-23",
+      "ministry": "Ministry of Education (PM POSHAN PAB 2022-23)",
+      "url": "https://pmposhan.education.gov.in/PAB%202022-2023.html",
+      "same_host_only": true,
+      "match_all": true
     },
     {
       "name": "pib-english-releases",

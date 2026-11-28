@@ -82,6 +82,7 @@ func (n *Notifier) Run(in <-chan Finding) {
 }
 
 func (n *Notifier) flush(batch []Finding) {
+	batch = dedupe(batch)
 	if len(batch) == 0 {
 		return
 	}
@@ -126,6 +127,24 @@ func (n *Notifier) flush(batch []Finding) {
 			}
 		}
 	}
+}
+
+// dedupe keeps one finding per document. Two watched pages can link to the
+// same file, as the PM POSHAN PAB page and its year page do.
+func dedupe(batch []Finding) []Finding {
+	seen := map[string]bool{}
+	var out []Finding
+	for _, f := range batch {
+		if f.Kind == "grant" && f.URL != "" {
+			k := canonicalKey(f.URL)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // postJSON never includes the endpoint in returned errors, because Telegram

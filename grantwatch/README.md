@@ -32,10 +32,13 @@ grantwatch also **obeys robots.txt**, checked once a day. If a site disallows a 
 | `culture-press-releases` | culture.gov.in/press-release | Ministry of Culture press releases |
 | `culture-orders-notices` | culture.gov.in/archive/orders-notices | Orders, notices and circulars |
 | `culture-cfpg`, `culture-repertory-grant`, `culture-museum-grant`, `culture-building-grant` | The scheme pages on culture.gov.in | Lists of approved cases, meeting notices, and sanction or release documents for each grant scheme |
-| `moe-pm-poshan-pab` | pmposhan.education.gov.in, PAB page | PM POSHAN Programme Approval Board documents |
+| `moe-pm-poshan-pab-main` | pmposhan.education.gov.in, PAB page | PM POSHAN Programme Approval Board (PAB) letters and formats, and the year pages offered in its "PAB PM POSHAN Minutes" menu |
+| `moe-pm-poshan-pab-2026-27` and the four years before it, back to `-2022-23` | The year pages of that menu, such as `PAB 2026-2027.html` | Every document for that year: the minutes for each State and UT, D.O. letters, AWP&B formats and rescheduling letters |
 | `pib-english-releases` | PIB's English press-release RSS feed | Every ministry's releases, filtered to culture and education |
 
 The government sites changed in 2026. The Ministry of Culture moved from indiaculture.gov.in, which no longer accepts connections, to culture.gov.in. The Ministry of Education rebuilt education.gov.in as a JavaScript app, and dsel.education.gov.in now serves the UDISE+ app. grantwatch reads the HTML a server sends, not pages a browser builds with JavaScript, so those Education pages cannot be watched, and `-diagnose` labels such pages `js_rendered`. Ministry of Education announcements still arrive through the PIB feed. If you find another Education listing page that works without JavaScript, add it to `core/config.json`.
+
+The PM POSHAN sources use `match_all`, so every new file alerts, not only keyword matches. When the ministry adds a new year to the "PAB PM POSHAN Minutes" menu (2027-28, say), `moe-pm-poshan-pab-main` alerts with a link titled "PAB 2027 2028". Add that page as a new source, copying the 2026-27 entry, and redeploy. Its first run records the documents already there, and later ones alert. The 2009-10 to 2015-16 year pages are archives that no longer change, so they are not watched.
 
 ### What an alert contains
 

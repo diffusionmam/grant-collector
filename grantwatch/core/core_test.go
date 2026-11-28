@@ -646,7 +646,7 @@ func TestEmbeddedConfigLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Sources) != 8 || !strings.HasPrefix(cfg.UserAgentString(), "Mozilla/5.0 (compatible; grantwatch/") {
+	if len(cfg.Sources) != 13 || !strings.HasPrefix(cfg.UserAgentString(), "Mozilla/5.0 (compatible; grantwatch/") {
 		t.Fatalf("unexpected embedded config: %d sources, UA %q", len(cfg.Sources), cfg.UserAgentString())
 	}
 	if cfg.Analyst.Model != "claude-haiku-5-5" || cfg.Analyst.Effort != "low" {
@@ -996,5 +996,59 @@ func TestPDFCompositeFontWithoutMap(t *testing.T) {
 	)
 	if lines := pdfLines(pdf, 2); len(lines) != 0 {
 		t.Fatalf("want no text from unmapped glyph codes, got %q", lines)
+	}
+}
+
+// ---------------------------------------------------------------- PM POSHAN PAB pages
+
+// The PM POSHAN pages, as published: a year dropdown that navigates in
+// JavaScript, one identically titled minutes link per State, and labels split
+// across links ("(State" & "District )").
+func TestExtractLinksDropdownsAndTitles(t *testing.T) {
+	base, _ := url.Parse("https://pmposhan.education.gov.in/PAB_PM_POSHAN.html")
+	page := `<script type="text/javascript">
+	function fun1() { var dd = document.getElementById("ddl2");
+	  if (dd.selectedIndex == 1) { window.location="PAB 2026-2027.html" }
+	  else if (dd.selectedIndex == 2) { window.location = 'PAB 2025-2026.html'; }
+	  else { location.href = "https://www.google.com/" } }
+	</script>
+	<a href="Files/PAB/PAB-2026-27/Formats/State-Write_up_2026-27.docx">(State</a> &amp;
+	<a href="Files/PAB/PAB-2026-27/Formats/District-Write_up_2026-27.docx">District )</a>
+	<a href="Files/PAB/PAB-2026-27/Minutes-PAB-2026-27/Bihar.pdf" title="Minutes of the Meeting of PAB : 2026-27"><img src="pdf.png"></a>
+	<a href="Files/PAB/PAB-2026-27/Minutes-PAB-2026-27/Kerala_PAB Minutes_FY 2026-27.pdf" title="Minutes of the Meeting of PAB : 2026-27"><img src="pdf.png"></a>`
+
+	got := map[string]string{}
+	for _, it := range ExtractLinks([]byte(page), base, true) {
+		got[strings.TrimPrefix(it.URL, "https://pmposhan.education.gov.in/")] = it.Title
+	}
+	want := map[string]string{
+		"PAB%202026-2027.html": "PAB 2026 2027", // found in the dropdown script
+		"PAB%202025-2026.html": "PAB 2025 2026",
+		"Files/PAB/PAB-2026-27/Formats/State-Write_up_2026-27.docx":                       "State Write up 2026 27",
+		"Files/PAB/PAB-2026-27/Formats/District-Write_up_2026-27.docx":                    "District Write up 2026 27",
+		"Files/PAB/PAB-2026-27/Minutes-PAB-2026-27/Bihar.pdf":                             "Minutes of the Meeting of PAB : 2026-27 – Bihar",
+		"Files/PAB/PAB-2026-27/Minutes-PAB-2026-27/Kerala_PAB%20Minutes_FY%202026-27.pdf": "Minutes of the Meeting of PAB : 2026-27 – Kerala PAB Minutes FY 2026 27",
+	}
+	if len(got) != len(want) { // the off-site location.href must be ignored
+		t.Fatalf("got %d links, want %d: %#v", len(got), len(want), got)
+	}
+	for u, title := range want {
+		if got[u] != title {
+			t.Errorf("%s: title %q, want %q", u, got[u], title)
+		}
+	}
+}
+
+func TestDedupeFindingsAcrossPages(t *testing.T) {
+	doc := "https://pmposhan.education.gov.in/Files/PAB/PAB-2026-27/Formats/PAB%20DO%20dated%2016.04.2026.pdf"
+	out := dedupe([]Finding{
+		{Kind: "grant", Source: "moe-pm-poshan-pab-main", URL: doc},
+		{Kind: "grant", Source: "moe-pm-poshan-pab-2026-27", URL: doc}, // the same file, linked from the year page
+		{Kind: "grant", Source: "moe-pm-poshan-pab-2026-27", URL: "https://pmposhan.education.gov.in/Files/x/Bihar.pdf"},
+		{Kind: "health", Source: "a", URL: "https://x"},
+		{Kind: "health", Source: "b", URL: "https://x"}, // health warnings are never merged
+	})
+	if len(out) != 4 || out[0].Source != "moe-pm-poshan-pab-main" {
+		t.Fatalf("want the repeated document dropped once, got %+v", out)
 	}
 }
