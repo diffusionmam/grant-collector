@@ -206,7 +206,7 @@ func FormatMessage(batch []Finding, now time.Time) string {
 			}
 			fmt.Fprintf(&b, "• %s\n  %s\n", f.Title, f.URL)
 			if f.Date != "" {
-				fmt.Fprintf(&b, "  Published: %s\n", f.Date)
+				fmt.Fprintf(&b, "  Published: %s\n", istDate(f.Date))
 			}
 			if a := f.Analysis; a != nil {
 				if line := analysisLine(a); line != "" {

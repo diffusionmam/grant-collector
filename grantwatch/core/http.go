@@ -109,10 +109,45 @@ func (s *Server) Cron(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Status returns each source's health. With ?diagnose=1 it also tests every
-// source live, from the region this function runs in. With ?latest=N (at most
-// 50) it also lists the N most recently found documents, as /grants does, so
-// the deployment can be checked without Slack.
+// statusReport is what /api/status returns: a readable summary for people,
+// in the order they read it, with times in IST.
+type statusReport struct {
+	Region     string         `json:"region"`
+	Storage    string         `json:"storage"`
+	ReportTime string         `json:"report_time"`
+	Sources    []statusSource `json:"sources"`
+	Latest     *[]statusDoc   `json:"latest,omitempty"` // present when ?latest=N was asked for
+	LatestNote string         `json:"latest_note,omitempty"`
+	Diagnosis  []DiagResult   `json:"diagnosis,omitempty"`
+	RawState   any            `json:"raw_state,omitempty"`
+}
+
+type statusSource struct {
+	Source       string `json:"source"`
+	Ministry     string `json:"ministry"`
+	Page         string `json:"page"`
+	Status       string `json:"status"` // ok, failing, blocked by robots.txt, or not checked yet
+	LastChecked  string `json:"last_checked,omitempty"`
+	LastOK       string `json:"last_ok,omitempty"`
+	FailedChecks int    `json:"failed_checks,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+type statusDoc struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"` // the one-liner read from the document
+	Details     string `json:"details,omitempty"`     // amounts and grantees, when Claude analysed it
+	Ministry    string `json:"ministry"`
+	Source      string `json:"source"`
+	Link        string `json:"link"`
+	Published   string `json:"published,omitempty"`
+	Found       string `json:"found"`
+}
+
+// Status reports the health of every configured source. With ?latest=N (at
+// most 50) it also lists the N most recently found documents, as /grants
+// does, so the deployment can be checked without Slack. ?diagnose=1 adds a
+// live test of every source from this region, and ?raw=1 the stored state.
 func (s *Server) Status(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(w, r) {
 		return
@@ -124,22 +159,77 @@ func (s *Server) Status(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	out := map[string]any{"region": os.Getenv("VERCEL_REGION"), "storage": s.Backend.Name(), "sources": store.Snapshot()}
-	if r.URL.Query().Get("diagnose") != "" {
-		out["diagnosis"] = Diagnose(ctx, s.Config)
+	q := r.URL.Query()
+	snap := store.Snapshot()
+	rep := statusReport{Region: os.Getenv("VERCEL_REGION"), Storage: s.Backend.Name(), ReportTime: istTime(time.Now())}
+
+	for _, src := range s.Config.Sources {
+		st, ok := snap[src.Name]
+		row := statusSource{Source: src.Name, Ministry: src.Ministry, Page: src.URL,
+			LastChecked: istTime(st.LastCheck), LastOK: istTime(st.LastSuccess), FailedChecks: st.ConsecutiveFailures}
+		switch {
+		case !ok || st.LastCheck.IsZero():
+			row.Status = "not checked yet"
+		case !st.RobotsChecked.IsZero() && !st.RobotsAllowed:
+			row.Status, row.Error = "blocked by robots.txt", st.RobotsNote
+		case st.ConsecutiveFailures > 0:
+			row.Status, row.Error = "failing", st.LastError
+		default:
+			row.Status = "ok"
+		}
+		rep.Sources = append(rep.Sources, row)
 	}
-	if v := r.URL.Query().Get("latest"); v != "" {
+
+	if v := q.Get("latest"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
 			n = 5
 		}
-		if fs, err := s.latestGrants(ctx, min(n, 50)); err != nil {
-			out["latest_error"] = err.Error()
-		} else {
-			out["latest"] = fs
+		docs := []statusDoc{}
+		fs, err := s.latestGrants(ctx, min(n, 50))
+		if err != nil {
+			rep.LatestNote = "Couldn't read findings: " + err.Error()
+		}
+		for _, f := range fs {
+			d := statusDoc{Title: f.Title, Description: f.oneLiner(), Ministry: f.Ministry, Source: f.Source,
+				Link: f.URL, Published: istDate(f.Date), Found: istTime(f.FoundAt)}
+			if f.Analysis != nil {
+				d.Details = analysisLine(f.Analysis)
+			}
+			docs = append(docs, d)
+		}
+		if len(docs) == 0 && err == nil {
+			rep.LatestNote = "No new documents yet. The first run only records what is already published; documents appear here, and in Slack, from the next new one."
+		}
+		rep.Latest = &docs
+	}
+	if q.Get("diagnose") != "" {
+		rep.Diagnosis = Diagnose(ctx, s.Config)
+	}
+	if q.Get("raw") != "" {
+		rep.RawState = snap
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+// istTime formats t for people in India, or returns "" for the zero time.
+func istTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(ist).Format("02 Jan 2006, 03:04 PM IST")
+}
+
+// istDate converts a feed's publication date (RSS uses RFC 1123) to IST,
+// and returns any other text unchanged.
+func istDate(s string) string {
+	s = strings.TrimSpace(s)
+	for _, layout := range []string{time.RFC1123Z, time.RFC1123, "Mon, 2 Jan 2006 15:04:05 -0700", "Mon, 2 Jan 2006 15:04:05 MST", time.RFC3339} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return istTime(t)
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return s
 }
 
 func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {

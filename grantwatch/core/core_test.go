@@ -708,15 +708,37 @@ func TestCronFindsNewDocumentAndRemembersIt(t *testing.T) {
 	if rec.Code != 401 {
 		t.Fatalf("?latest must need CRON_SECRET too, got %d", rec.Code)
 	}
-	req := httptest.NewRequest("GET", "/api/status?latest=5", nil)
-	req.Header.Set("Authorization", "Bearer s3cret")
-	rec = httptest.NewRecorder()
-	s.Status(rec, req)
-	var st struct {
-		Latest []Finding `json:"latest"`
+	status := func(query string) (string, statusReport) {
+		req := httptest.NewRequest("GET", "/api/status"+query, nil)
+		req.Header.Set("Authorization", "Bearer s3cret")
+		rec := httptest.NewRecorder()
+		s.Status(rec, req)
+		var rep statusReport
+		if err := json.Unmarshal(rec.Body.Bytes(), &rep); err != nil || rec.Code != 200 {
+			t.Fatalf("status%s: %d %s", query, rec.Code, rec.Body.String())
+		}
+		return rec.Body.String(), rep
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || len(st.Latest) != 1 || st.Latest[0].Description != subject {
-		t.Fatalf("?latest: want the document with its description, got %d %s", rec.Code, rec.Body.String())
+	body, rep := status("?latest=5")
+	if rep.Latest == nil || len(*rep.Latest) != 1 {
+		t.Fatalf("?latest: want one document, got %s", body)
+	}
+	doc := (*rep.Latest)[0]
+	if doc.Description != subject || doc.Ministry != "Ministry of Culture" ||
+		!strings.HasSuffix(doc.Link, "/g/new_grant_release.pdf") || !strings.HasSuffix(doc.Found, " IST") {
+		t.Fatalf("?latest: want title, description, ministry, link and IST time, got %+v", doc)
+	}
+	if len(rep.Sources) != 1 || rep.Sources[0].Status != "ok" || rep.Sources[0].Ministry != "Ministry of Culture" ||
+		!strings.HasSuffix(rep.Sources[0].LastChecked, " IST") {
+		t.Fatalf("sources: want one healthy source with an IST time, got %+v", rep.Sources)
+	}
+	for _, internal := range []string{"robots", "body_hash", "etag"} {
+		if strings.Contains(body, internal) {
+			t.Errorf("the report should leave out internal field %q:\n%s", internal, body)
+		}
+	}
+	if body, _ := status("?raw=1"); !strings.Contains(body, "body_hash") {
+		t.Errorf("?raw=1 should include the stored state:\n%s", body)
 	}
 	if r := run(); r[0].Status != "unchanged" {
 		t.Fatalf("an unchanged page must not alert again, got %+v", r[0])
@@ -1067,5 +1089,24 @@ func TestDedupeFindingsAcrossPages(t *testing.T) {
 	})
 	if len(out) != 4 || out[0].Source != "moe-pm-poshan-pab-main" {
 		t.Fatalf("want the repeated document dropped once, got %+v", out)
+	}
+}
+
+func TestISTTimes(t *testing.T) {
+	at := time.Date(2026, 11, 28, 12, 24, 17, 0, time.UTC)
+	if got := istTime(at); got != "28 Nov 2026, 05:54 PM IST" {
+		t.Errorf("istTime: %q", got)
+	}
+	for in, want := range map[string]string{
+		"Fri, 28 Nov 2026 11:25:00 GMT":   "28 Nov 2026, 04:55 PM IST", // RSS pubDate, as PIB sends it
+		"Fri, 28 Nov 2026 16:55:00 +0530": "28 Nov 2026, 04:55 PM IST",
+		"28.11.2026":                      "28.11.2026", // not a recognised date: left as written
+	} {
+		if got := istDate(in); got != want {
+			t.Errorf("istDate(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if istTime(time.Time{}) != "" {
+		t.Error("a zero time should print as empty")
 	}
 }

@@ -25,7 +25,7 @@ type DiagResult struct {
 	HTTPStatus   int    `json:"http_status,omitempty"`
 	Links        int    `json:"links"`
 	GrantRelated int    `json:"grant_related"`
-	Robots       string `json:"robots"`
+	Robots       string `json:"-"` // shown by the CLI; in JSON a disallowed page already has status "robots"
 	Hint         string `json:"hint,omitempty"`
 	Error        string `json:"error,omitempty"`
 	Millis       int64  `json:"ms"`
