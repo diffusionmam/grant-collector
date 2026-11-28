@@ -701,6 +701,23 @@ func TestCronFindsNewDocumentAndRemembersIt(t *testing.T) {
 	if latest := s.slackLatest(context.Background(), 5); !strings.Contains(latest, subject) {
 		t.Fatalf("/grants should show the description, got %q", latest)
 	}
+
+	// The same list without Slack: /api/status?latest=N, behind CRON_SECRET.
+	rec := httptest.NewRecorder()
+	s.Status(rec, httptest.NewRequest("GET", "/api/status?latest=5", nil))
+	if rec.Code != 401 {
+		t.Fatalf("?latest must need CRON_SECRET too, got %d", rec.Code)
+	}
+	req := httptest.NewRequest("GET", "/api/status?latest=5", nil)
+	req.Header.Set("Authorization", "Bearer s3cret")
+	rec = httptest.NewRecorder()
+	s.Status(rec, req)
+	var st struct {
+		Latest []Finding `json:"latest"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil || len(st.Latest) != 1 || st.Latest[0].Description != subject {
+		t.Fatalf("?latest: want the document with its description, got %d %s", rec.Code, rec.Body.String())
+	}
 	if r := run(); r[0].Status != "unchanged" {
 		t.Fatalf("an unchanged page must not alert again, got %+v", r[0])
 	}

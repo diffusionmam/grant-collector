@@ -110,7 +110,9 @@ func (s *Server) Cron(w http.ResponseWriter, r *http.Request) {
 }
 
 // Status returns each source's health. With ?diagnose=1 it also tests every
-// source live, from the region this function runs in.
+// source live, from the region this function runs in. With ?latest=N (at most
+// 50) it also lists the N most recently found documents, as /grants does, so
+// the deployment can be checked without Slack.
 func (s *Server) Status(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(w, r) {
 		return
@@ -125,6 +127,17 @@ func (s *Server) Status(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"region": os.Getenv("VERCEL_REGION"), "storage": s.Backend.Name(), "sources": store.Snapshot()}
 	if r.URL.Query().Get("diagnose") != "" {
 		out["diagnosis"] = Diagnose(ctx, s.Config)
+	}
+	if v := r.URL.Query().Get("latest"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			n = 5
+		}
+		if fs, err := s.latestGrants(ctx, min(n, 50)); err != nil {
+			out["latest_error"] = err.Error()
+		} else {
+			out["latest"] = fs
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -218,18 +231,30 @@ func VerifySlackSignature(secret, ts, sig string, body []byte, now time.Time) bo
 	return hmac.Equal([]byte(expected), []byte(sig))
 }
 
-func (s *Server) slackLatest(ctx context.Context, n int) string {
+// latestGrants returns up to n of the most recently found documents, newest
+// first. Both /grants and /api/status?latest=N read from here.
+func (s *Server) latestGrants(ctx context.Context, n int) ([]Finding, error) {
 	fs, err := s.Backend.RecentFindings(ctx, n*3) // health alerts are filtered out below
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Finding, 0, n)
+	for _, f := range fs {
+		if f.Kind == "grant" && len(out) < n {
+			out = append(out, f)
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) slackLatest(ctx context.Context, n int) string {
+	fs, err := s.latestGrants(ctx, n)
 	if err != nil {
 		return "Couldn't read findings: " + err.Error()
 	}
 	var b strings.Builder
-	shown := 0
+	shown := len(fs)
 	for _, f := range fs {
-		if f.Kind != "grant" || shown == n {
-			continue
-		}
-		shown++
 		fmt.Fprintf(&b, "• *<%s|%s>*\n   _%s · found %s_\n", f.URL, slackEscape(f.Title),
 			slackEscape(f.Ministry), f.FoundAt.In(ist).Format("02 Jan 2006, 15:04 IST"))
 		if f.Analysis != nil {

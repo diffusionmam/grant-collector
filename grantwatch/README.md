@@ -121,5 +121,5 @@ The `analyst` block controls PDF analysis, which runs only when `ANTHROPIC_API_K
 | Path | Auth | Purpose |
 |---|---|---|
 | `/api/cron` | `Authorization: Bearer $CRON_SECRET` | Run one pass (at most one at a time) |
-| `/api/status` | same | Source health; `?diagnose=1` for live tests from the deployment region |
+| `/api/status` | same | Source health; `?diagnose=1` for live tests from the deployment region; `?latest=10` adds the 10 most recently found documents, the same list `/grants` shows (at most 50) |
 | `/api/slack` | Slack request signature | `/grants` slash command |
