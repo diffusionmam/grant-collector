@@ -52,7 +52,9 @@ func TestExtractLinks(t *testing.T) {
 	<a href='/sites/default/files/Schemes/Details of Grant/statement_of_ABs.pdf'></a>
 	<a href="mailto:x@gov.in">mail</a> <a href="#top">top</a> <a href="javascript:void(0)">js</a>
 	<a href="https://www.mygov.in/">MyGov</a>
-	<a class=nav href=/press-release>Press &amp; Media</a>`
+	<a class=nav href=/press-release>Press &amp; Media</a>
+	<a href="/files/inline-documents/notice_12112026.pdf">View <span>PDF file that opens in a new window</span></a>
+	<a href="/files/orders/Sanction_Order_48th_Meeting.pdf" title="Sanction order, 48th meeting">देखें</a>`
 
 	got := map[string]string{}
 	for _, it := range ExtractLinks([]byte(page), base, true) {
@@ -62,6 +64,9 @@ func TestExtractLinks(t *testing.T) {
 		"https://www.indiaculture.gov.in/sites/default/files/Schemes/Details_of_Grants_11062025.pdf":            "Details of grants given to Autonomous Bodies",
 		"https://www.indiaculture.gov.in/sites/default/files/Schemes/Details%20of%20Grant/statement_of_ABs.pdf": "statement of ABs",
 		"https://www.indiaculture.gov.in/press-release":                                                         "Press & Media",
+		// Generic "View"/"देखें" labels fall back to the title attribute, then the file name.
+		"https://www.indiaculture.gov.in/files/inline-documents/notice_12112026.pdf":   "notice 12112026",
+		"https://www.indiaculture.gov.in/files/orders/Sanction_Order_48th_Meeting.pdf": "Sanction order, 48th meeting",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d links, want %d: %#v", len(got), len(want), got)
@@ -308,6 +313,10 @@ func TestClassification(t *testing.T) {
 		{Response{Status: 429}, "rate_limited"},
 		{Response{Status: 200, Body: []byte("Request Rejected. Your support ID is: 99")}, "bot_challenge"},
 		{Response{Status: 200, Body: []byte("<html>hello</html>")}, "no_links"},
+		// education.gov.in became a Next.js app, and dsel.education.gov.in an Angular one:
+		// both serve an empty shell that the browser fills in.
+		{Response{Status: 200, Body: []byte(`<html><body><div id="__next"></div><script id="__NEXT_DATA__" type="application/json">{"page":"/[slug]"}</script></body></html>`)}, "js_rendered"},
+		{Response{Status: 200, Body: []byte(`<html><head><title>UDISE+</title></head><body><app-root></app-root><script src="main.js" type="module"></script></body></html>`)}, "js_rendered"},
 	} {
 		links := 0
 		if code, _ := classifyResponse(&c.r, links); code != c.want {
@@ -352,6 +361,36 @@ func TestMissingIntermediateIsFetchedViaAIA(t *testing.T) {
 	_, err = f.fetch(context.Background(), bad.URL, getOpts{maxBytes: 1 << 20, attempts: 1})
 	if code, _ := classifyErr(err); code != "tls_untrusted" {
 		t.Fatalf("unverifiable chain must be rejected as tls_untrusted, got %q (%v)", code, err)
+	}
+}
+
+// Some servers send an intermediate from an unrelated chain (culture.gov.in
+// does). The gap must be filled from the leaf's own AIA URL, not from the
+// stray certificate at the end of what the server sent.
+func TestWrongIntermediateIsReplacedViaAIA(t *testing.T) {
+	aiaSrv := httptest.NewServer(nil)
+	defer aiaSrv.Close()
+	roots, leaf, interDER := testChain(t, aiaSrv.URL+"/inter.crt")
+	aiaSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(interDER) })
+	_, _, strayDER := testChain(t, "") // an intermediate that belongs to some other chain
+
+	leafCert, _ := x509.ParseCertificate(leaf.Certificate[0])
+	inter, _ := x509.ParseCertificate(interDER)
+	stray, _ := x509.ParseCertificate(strayDER)
+	if chainTop(leafCert, []*x509.Certificate{stray, inter}) != inter || chainTop(leafCert, []*x509.Certificate{stray}) != leafCert {
+		t.Fatal("chainTop must follow only certificates that really link to the leaf")
+	}
+
+	leaf.Certificate = append(leaf.Certificate, strayDER) // what the server sends: leaf + stray
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
+	s.StartTLS()
+	defer s.Close()
+
+	f := newFetcher("test", 5*time.Second, roots)
+	resp, err := f.fetch(context.Background(), s.URL, getOpts{maxBytes: 1 << 20, attempts: 1})
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("a stray intermediate should be bypassed via the leaf's AIA URL, got %v", err)
 	}
 }
 
@@ -605,7 +644,7 @@ func TestEmbeddedConfigLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Sources) != 6 || !strings.HasPrefix(cfg.UserAgentString(), "Mozilla/5.0 (compatible; grantwatch/") {
+	if len(cfg.Sources) != 8 || !strings.HasPrefix(cfg.UserAgentString(), "Mozilla/5.0 (compatible; grantwatch/") {
 		t.Fatalf("unexpected embedded config: %d sources, UA %q", len(cfg.Sources), cfg.UserAgentString())
 	}
 	if cfg.Analyst.Model != "claude-haiku-5-5" || cfg.Analyst.Effort != "low" {

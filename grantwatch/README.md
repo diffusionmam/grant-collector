@@ -18,12 +18,24 @@ grantwatch fixes this, and the related access problems, as follows:
 | Problem | Fix |
 |---|---|
 | Geo-fencing (timeouts from abroad) | `vercel.json` pins the functions to **Mumbai (`bom1`)**. Self-hosted, run it from any Indian network. |
-| gov.in servers that omit an intermediate TLS certificate (browsers cope, most HTTP clients fail) | grantwatch downloads the missing intermediate from the certificate's AIA URL, as browsers do, and still fully verifies the chain and hostname. |
+| gov.in servers that omit an intermediate TLS certificate, or send one from an unrelated chain (browsers cope, most HTTP clients fail) | grantwatch downloads the right intermediate from the certificate's AIA URL, as browsers do, and still fully verifies the chain and hostname. |
 | Firewall rules that reject clients not shaped like a browser | An honest crawler-style user agent: `Mozilla/5.0 (compatible; grantwatch/2.0; …)`. Set `contact` in the config so site admins can reach you. |
 | www vs non-www hosts, or one host down | `fallback_urls` per source |
-| Not knowing *why* a source fails | `-diagnose` (CLI) or `/api/status?diagnose=1` (Vercel) labels each failure and gives the remedy. The labels are: timeout, dns_failure, refused, reset, tls_*, forbidden, bot_challenge, rate_limited, not_found, robots. |
+| Not knowing *why* a source fails | `-diagnose` (CLI) or `/api/status?diagnose=1` (Vercel) labels each failure and gives the remedy. The labels are: timeout, dns_failure, refused, reset, tls_*, forbidden, bot_challenge, rate_limited, not_found, js_rendered, no_links, robots. |
 
 grantwatch also **obeys robots.txt**, checked once a day. If a site disallows a page, grantwatch stops polling it and tells you. It does not solve CAPTCHAs, rotate proxies, or disguise itself as a browser. If a site still blocks it from an Indian network, that is a deliberate decision. In that case, write to the site's Web Information Manager (named in every gov.in footer) to ask for access, and rely on the PIB feed for that ministry meanwhile.
+
+## What it watches
+
+| Source | Page | What appears there |
+|---|---|---|
+| `culture-press-releases` | culture.gov.in/press-release | Ministry of Culture press releases |
+| `culture-orders-notices` | culture.gov.in/archive/orders-notices | Orders, notices and circulars |
+| `culture-cfpg`, `culture-repertory-grant`, `culture-museum-grant`, `culture-building-grant` | The scheme pages on culture.gov.in | Lists of approved cases, meeting notices, and sanction or release documents for each grant scheme |
+| `moe-pm-poshan-pab` | pmposhan.education.gov.in, PAB page | PM POSHAN Programme Approval Board documents |
+| `pib-english-releases` | PIB's English press-release RSS feed | Every ministry's releases, filtered to culture and education |
+
+The government sites changed in 2026. The Ministry of Culture moved from indiaculture.gov.in, which no longer accepts connections, to culture.gov.in. The Ministry of Education rebuilt education.gov.in as a JavaScript app, and dsel.education.gov.in now serves the UDISE+ app. grantwatch reads the HTML a server sends, not pages a browser builds with JavaScript, so those Education pages cannot be watched, and `-diagnose` labels such pages `js_rendered`. Ministry of Education announcements still arrive through the PIB feed. If you find another Education listing page that works without JavaScript, add it to `core/config.json`.
 
 ## Deploy on Vercel
 

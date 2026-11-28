@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -136,10 +137,11 @@ func (f *Fetcher) do(ctx context.Context, url string, o getOpts) (*Response, err
 }
 
 // chainVerifier does full certificate verification, plus what browsers do and
-// Go does not: when a server omits an intermediate certificate (common on
-// gov.in servers), download it from the URL in the certificate's "Authority
-// Information Access" field and retry. Nothing is ever trusted that does not
-// chain to a real root, and hostnames are always checked.
+// Go does not: when a server omits an intermediate certificate, or sends one
+// from an unrelated chain (both common on gov.in servers), download the right
+// one from the URL in the certificate's "Authority Information Access" field
+// and retry. Nothing is ever trusted that does not chain to a real root, and
+// hostnames are always checked.
 type chainVerifier struct {
 	roots *x509.CertPool
 	aia   *http.Client
@@ -195,7 +197,7 @@ func (v *chainVerifier) verify(certs []*x509.Certificate, host string) error {
 	if err == nil || !errors.As(err, &unknown) {
 		return err
 	}
-	next := certs[len(certs)-1]
+	next := chainTop(leaf, certs[1:])
 	for depth := 0; depth < 4; depth++ {
 		issuer, ferr := v.issuerOf(next)
 		if ferr != nil {
@@ -208,6 +210,28 @@ func (v *chainVerifier) verify(certs []*x509.Certificate, host string) error {
 		next = issuer
 	}
 	return err
+}
+
+// chainTop follows issuer links up from the leaf through the certificates the
+// server sent, and returns the highest one that genuinely links. That is where
+// the gap in the chain starts. It is not always the last certificate sent:
+// culture.gov.in, for one, sends an intermediate from an unrelated chain.
+func chainTop(leaf *x509.Certificate, sent []*x509.Certificate) *x509.Certificate {
+	top := leaf
+	for range sent { // every step moves up one certificate, so this bounds the walk
+		var parent *x509.Certificate
+		for _, c := range sent {
+			if c != top && bytes.Equal(c.RawSubject, top.RawIssuer) && top.CheckSignatureFrom(c) == nil {
+				parent = c
+				break
+			}
+		}
+		if parent == nil {
+			break
+		}
+		top = parent
+	}
+	return top
 }
 
 func (v *chainVerifier) issuerOf(c *x509.Certificate) (*x509.Certificate, error) {

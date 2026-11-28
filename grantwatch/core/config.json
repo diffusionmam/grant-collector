@@ -23,37 +23,72 @@
 
   "sources": [
     {
-      "name": "culture-finance-budget",
-      "ministry": "Ministry of Culture",
-      "url": "https://www.indiaculture.gov.in/aboutus-finance-budget",
-      "fallback_urls": ["https://indiaculture.gov.in/aboutus-finance-budget"],
-      "same_host_only": true
-    },
-    {
       "name": "culture-press-releases",
       "ministry": "Ministry of Culture",
-      "url": "https://www.indiaculture.gov.in/press-release",
-      "fallback_urls": ["https://indiaculture.gov.in/press-release"],
+      "url": "https://culture.gov.in/press-release",
+      "fallback_urls": ["https://www.culture.gov.in/press-release"],
       "same_host_only": true
     },
     {
-      "name": "moe-dosel-documents",
-      "ministry": "Ministry of Education (School Education & Literacy)",
-      "url": "https://www.education.gov.in/en/documnets-reports-departments/dept-school-education-literacy",
-      "fallback_urls": ["https://education.gov.in/en/documnets-reports-departments/dept-school-education-literacy"],
+      "name": "culture-orders-notices",
+      "ministry": "Ministry of Culture",
+      "url": "https://culture.gov.in/archive/orders-notices",
+      "fallback_urls": ["https://www.culture.gov.in/archive/orders-notices"],
       "same_host_only": true
     },
     {
-      "name": "moe-misc-documents",
-      "ministry": "Ministry of Education",
-      "url": "https://www.education.gov.in/en/documents-reports-category/miscellaneous",
-      "fallback_urls": ["https://education.gov.in/en/documents-reports-category/miscellaneous"],
-      "same_host_only": true
+      "name": "culture-cfpg",
+      "ministry": "Ministry of Culture (Cultural Function & Production Grant)",
+      "url": "https://culture.gov.in/offering/schemes-services/cultural-function-and-production-grant-cfpg",
+      "same_host_only": true,
+      "keywords": [
+        "grant", "sanction", "financial assistance", "instalment", "installment", "release",
+        "funds", "central assistance", "meeting", "cases", "approved", "recommended", "selected",
+        "list of", "अनुदान", "स्वीकृति", "वित्तीय सहायता"
+      ]
     },
     {
-      "name": "moe-dosel-pib-releases",
-      "ministry": "Ministry of Education (School Education & Literacy)",
-      "url": "https://dsel.education.gov.in/taxonomy/term/182"
+      "name": "culture-repertory-grant",
+      "ministry": "Ministry of Culture (Guru-Shishya Parampara / Repertory Grant)",
+      "url": "https://culture.gov.in/offering/schemes-services/financial-assistance-promotion-guru-shishya-parampara-repertory-grant",
+      "same_host_only": true,
+      "keywords": [
+        "grant", "sanction", "financial assistance", "instalment", "installment", "release",
+        "funds", "central assistance", "meeting", "cases", "approved", "recommended", "selected",
+        "list of", "अनुदान", "स्वीकृति", "वित्तीय सहायता"
+      ]
+    },
+    {
+      "name": "culture-museum-grant",
+      "ministry": "Ministry of Culture (Museum Grant Scheme)",
+      "url": "https://culture.gov.in/offering/schemes-services/museum-grant-scheme",
+      "same_host_only": true,
+      "keywords": [
+        "grant", "sanction", "financial assistance", "instalment", "installment", "release",
+        "funds", "central assistance", "meeting", "cases", "approved", "recommended", "selected",
+        "list of", "अनुदान", "स्वीकृति", "वित्तीय सहायता"
+      ]
+    },
+    {
+      "name": "culture-building-grant",
+      "ministry": "Ministry of Culture (Building Grants incl. Studio Theatres)",
+      "url": "https://culture.gov.in/offering/schemes-services/financial-assistance-building-grants-including-studio-theatres",
+      "same_host_only": true,
+      "keywords": [
+        "grant", "sanction", "financial assistance", "instalment", "installment", "release",
+        "funds", "central assistance", "meeting", "cases", "approved", "recommended", "selected",
+        "list of", "अनुदान", "स्वीकृति", "वित्तीय सहायता"
+      ]
+    },
+    {
+      "name": "moe-pm-poshan-pab",
+      "ministry": "Ministry of Education (PM POSHAN)",
+      "url": "https://pmposhan.education.gov.in/PAB_PM_POSHAN.html",
+      "same_host_only": true,
+      "keywords": [
+        "pab", "minutes", "approval", "approved", "grant", "sanction", "release", "instalment",
+        "installment", "central assistance", "अनुदान", "स्वीकृति"
+      ]
     },
     {
       "name": "pib-english-releases",

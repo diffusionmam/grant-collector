@@ -160,7 +160,11 @@ func (w *Watcher) Check(ctx context.Context) (rep SourceReport) {
 	}
 	if len(items) == 0 {
 		code, _ := classifyResponse(resp, 0)
-		return w.fail(ctx, rep, code+": page had no links (block page, captcha, or layout change)")
+		why := "block page, captcha, or layout change"
+		if code == "js_rendered" {
+			why = "the page is built by JavaScript in the browser"
+		}
+		return w.fail(ctx, rep, code+": page had no links ("+why+")")
 	}
 
 	val := Validators{BodyHash: hash, Initialized: true}

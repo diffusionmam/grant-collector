@@ -32,7 +32,7 @@ type DiagResult struct {
 }
 
 var hints = map[string]string{
-	"timeout":       "No response at all. Indian government sites are often geo-fenced to Indian IP addresses, which looks exactly like this from abroad. Run from India: Vercel region bom1 (already set in vercel.json), an Indian VPS, or your own machine.",
+	"timeout":       "No response at all. From outside India this usually means geo-fencing: run from India (Vercel region bom1, already set in vercel.json, an Indian VPS, or your own machine). From India, including bom1, it means the server is down, has moved to a new address, or blocks cloud IP ranges: open the site in a browser, update config.json if it has moved, or self-host on an Indian home or office connection.",
 	"dns_failure":   "The hostname did not resolve from this network. Check the URL; if it works in your browser, this network's DNS is the problem.",
 	"refused":       "The server refused the connection. Often a firewall rule against this network or IP range; compare from another Indian network.",
 	"reset":         "The connection was cut mid-request. Some government firewalls do this to blocked regions or datacenter IP ranges; compare from another Indian network.",
@@ -45,6 +45,7 @@ var hints = map[string]string{
 	"not_found":     "The page has moved. Find the new listing page and update config.json.",
 	"server_error":  "Server-side error, usually temporary.",
 	"no_links":      "The page loaded but contained no links. It may be built by JavaScript or be an error page.",
+	"js_rendered":   "The page builds its content in the browser with JavaScript, so its HTML has no links for grantwatch to read. Watch a different, server-rendered listing page for this ministry, or rely on the PIB feed for its press releases.",
 	"robots":        "The site's robots.txt disallows this page, so grantwatch will not poll it. Use a different listing page or the PIB feed.",
 }
 
@@ -52,6 +53,12 @@ var challengeMarkers = []string{
 	"the requested url was rejected", "request rejected", "access denied", "captcha",
 	"are you a robot", "verify you are human", "cf-browser-verification", "challenge-platform",
 	"just a moment...", "your support id is",
+}
+
+// jsAppMarkers identify an empty single-page-app shell: Next.js, React, Angular, Vue.
+var jsAppMarkers = []string{
+	"__next_data__", `id="__next"`, "/_next/static/", "<app-root", "ng-version=",
+	`<div id="root"></div>`, `<div id="app"></div>`, "data-reactroot",
 }
 
 func classifyErr(err error) (code, hint string) {
@@ -100,6 +107,8 @@ func classifyResponse(r *Response, links int) (code, hint string) {
 		code = fmt.Sprintf("http_%d", r.Status)
 	case links >= 0 && links < 5 && looksLikeChallenge(r.Body):
 		code = "bot_challenge"
+	case links >= 0 && links < 5 && containsAny(r.Body, jsAppMarkers):
+		code = "js_rendered"
 	case links == 0:
 		code = "no_links"
 	default:
@@ -108,12 +117,16 @@ func classifyResponse(r *Response, links int) (code, hint string) {
 	return code, hints[code]
 }
 
-func looksLikeChallenge(body []byte) bool {
+func looksLikeChallenge(body []byte) bool { return containsAny(body, challengeMarkers) }
+
+// containsAny reports whether the first 64 KB of body contain any of the
+// lowercase markers, ignoring case.
+func containsAny(body []byte, markers []string) bool {
 	if len(body) > 64<<10 {
 		body = body[:64<<10]
 	}
 	lower := bytes.ToLower(body)
-	for _, m := range challengeMarkers {
+	for _, m := range markers {
 		if bytes.Contains(lower, []byte(m)) {
 			return true
 		}

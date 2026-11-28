@@ -31,6 +31,17 @@ var (
 	urlWordsRepl  = strings.NewReplacer("_", " ", "-", " ", "/", " ", ".", " ", "+", " ")
 )
 
+// genericLabels are link texts that say nothing about the document, such as
+// the "View" buttons on culture.gov.in's scheme pages. For these, the link's
+// title attribute or file name makes a far better alert title.
+var genericLabels = map[string]bool{
+	"view": true, "view file": true, "download": true, "click here": true, "here": true,
+	"pdf": true, "read more": true, "more": true, "open": true, "details": true, "link": true,
+	"देखें": true, "डाउनलोड": true, "डाउनलोड करें": true, "यहाँ क्लिक करें": true,
+}
+
+func isGenericLabel(s string) bool { return genericLabels[strings.ToLower(strings.TrimSpace(s))] }
+
 // ExtractLinks returns every followable link on an HTML page, de-duplicated by URL.
 // It uses regexes rather than a DOM parser to stay dependency-free; that is
 // enough for the server-rendered listing pages these ministries publish.
@@ -51,9 +62,14 @@ func ExtractLinks(body []byte, base *url.URL, sameHostOnly bool) []Item {
 		}
 
 		title := cleanText(inner)
+		if isGenericLabel(title) {
+			title = ""
+		}
 		if title == "" {
 			if tm := titleAttrRe.FindStringSubmatch(attrs); tm != nil {
-				title = cleanText(firstGroup(tm))
+				if attr := cleanText(firstGroup(tm)); !isGenericLabel(attr) {
+					title = attr
+				}
 			}
 		}
 		if title == "" {
