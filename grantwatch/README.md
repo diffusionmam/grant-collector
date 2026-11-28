@@ -1,0 +1,100 @@
+# grantwatch
+
+grantwatch checks India's **Ministry of Culture** and **Ministry of Education** websites every hour for newly published grant releases. Alerts go to Slack (with a `/grants` command), Telegram, or the terminal. It runs on **Vercel** or on any machine, is written in Go with no third-party dependencies, and the CLI is a static binary of about 8 MB.
+
+```
+ watchers (1 per ministry page) ──► analysts (optional, Claude reads the PDF) ──► notifier
+                                                                                    ├─ Slack app / webhook
+                                                                                    ├─ Telegram
+                                                                                    └─ Redis or file log (powers /grants)
+```
+
+## Why the sites seemed to block it, and the fix
+
+Many Indian government websites are **geo-fenced**: they silently drop traffic from outside India. To a monitor running abroad, that looks exactly like a block. Vercel runs functions in Washington, D.C. (`iad1`) by default, so an unconfigured deployment would see nothing but timeouts.
+
+grantwatch fixes this, and the related access problems, as follows:
+
+| Problem | Fix |
+|---|---|
+| Geo-fencing (timeouts from abroad) | `vercel.json` pins the functions to **Mumbai (`bom1`)**. Self-hosted, run it from any Indian network. |
+| gov.in servers that omit an intermediate TLS certificate (browsers cope, most HTTP clients fail) | grantwatch downloads the missing intermediate from the certificate's AIA URL, as browsers do, and still fully verifies the chain and hostname. |
+| Firewall rules that reject clients not shaped like a browser | An honest crawler-style user agent: `Mozilla/5.0 (compatible; grantwatch/2.0; …)`. Set `contact` in the config so site admins can reach you. |
+| www vs non-www hosts, or one host down | `fallback_urls` per source |
+| Not knowing *why* a source fails | `-diagnose` (CLI) or `/api/status?diagnose=1` (Vercel) labels each failure and gives the remedy. The labels are: timeout, dns_failure, refused, reset, tls_*, forbidden, bot_challenge, rate_limited, not_found, robots. |
+
+grantwatch also **obeys robots.txt**, checked once a day. If a site disallows a page, grantwatch stops polling it and tells you. It does not solve CAPTCHAs, rotate proxies, or disguise itself as a browser. If a site still blocks it from an Indian network, that is a deliberate decision. In that case, write to the site's Web Information Manager (named in every gov.in footer) to ask for access, and rely on the PIB feed for that ministry meanwhile.
+
+## Deploy on Vercel
+
+1. **Push this folder to a GitHub repo** (this folder must be the repo root, so `go.mod` is at the top level) and import it at vercel.com/new. No framework or build settings are needed: `vercel.json` selects the "Other" framework preset, Vercel builds the Go functions in `api/`, and it reads the Go version from `go.mod`.
+2. **Add storage.** In the project, open **Storage**, choose **Create Database**, select **Upstash Redis** (pick the region closest to Mumbai), and connect it to the project. This sets the Redis environment variables automatically. Vercel functions keep nothing on disk between runs, so state lives in Redis.
+3. **Add environment variables** under Settings → Environment Variables (see `.env.example`). At minimum, add `CRON_SECRET`, a long random string such as the output of `openssl rand -hex 32`. Add the Slack variables after the Slack step below.
+4. **Redeploy**, then test from Mumbai:
+   ```bash
+   curl -H "Authorization: Bearer $CRON_SECRET" "https://YOUR-PROJECT.vercel.app/api/status?diagnose=1"
+   ```
+   Every source should report `"status": "ok"` with a non-zero `links` count.
+5. **Check the function time limit.** `vercel.json` asks for 300 seconds for `api/cron.go`, but Vercel's documented 300-second Hobby limit covers its Fluid compute runtimes, and Go is not one of them. Run `vercel inspect <your-deployment-url> --json` and check the `timeout` for `api/cron.go`. If it is below 300, or the deploy fails with a max-duration error, set that function's `maxDuration` in `vercel.json` to your limit and set `GRANTWATCH_RUN_BUDGET` to about 25 seconds less (`35s` for a 60-second limit). When less than 60 seconds of a run remain, PDF analysis is skipped and alerts go out without it.
+6. **Schedule the hourly run.** Hobby plan cron jobs can only run once a day, so pick one option:
+   - **Any plan (free):** use the included GitHub Actions workflow (`.github/workflows/grantwatch-hourly.yml`). In the GitHub repo, add the secrets `GRANTWATCH_URL` (`https://YOUR-PROJECT.vercel.app`) and `CRON_SECRET`. Note that GitHub pauses scheduled workflows in public repos after 60 days without commits; re-enable them from the Actions tab if that happens.
+   - **Pro plan:** add `"crons": [{ "path": "/api/cron", "schedule": "7 * * * *" }]` to `vercel.json`. Vercel sends `CRON_SECRET` automatically.
+
+The first run records what is already published and sends nothing. Alerts start with the next new document.
+
+Each run saves its state only after its alerts have gone out. If Vercel stops a run part-way, nothing from that run is recorded, so the next run finds the same documents and alerts then. The GitHub Actions run also fails, and GitHub emails you, so repeated cut-off runs don't go unnoticed.
+
+## Add it to Slack
+
+In Slack, a "plugin" is a Slack app. This one posts new grant releases to a channel and adds a `/grants` command.
+
+1. Go to <https://api.slack.com/apps> and choose **Create New App → From a manifest**. Pick your workspace and paste `slack-app-manifest.yaml`, with `YOUR-PROJECT` replaced by your Vercel domain.
+2. Click **Install to Workspace** and approve.
+3. Copy three values into Vercel's environment variables, then redeploy:
+   - **OAuth & Permissions** → *Bot User OAuth Token* goes in `SLACK_BOT_TOKEN`.
+   - **Basic Information** → *Signing Secret* goes in `SLACK_SIGNING_SECRET`.
+   - The channel ID goes in `SLACK_CHANNEL_ID`. Find it under the channel name → *About* (bottom of the panel).
+4. In that channel, type `/invite @grantwatch`.
+
+Try `/grants`, `/grants latest 10`, and `/grants status`. The command only reads stored results, so it always answers within Slack's 3-second limit.
+
+For alerts only, with no slash command: create an *Incoming Webhook* for a channel and set `SLACK_WEBHOOK_URL` instead.
+
+## Self-host (any Indian network)
+
+```bash
+go build -trimpath -ldflags="-s -w" -o grantwatch ./cmd/grantwatch
+./grantwatch -diagnose       # test every source from this network
+./grantwatch -once -v        # one pass (the first one records the baseline)
+./grantwatch                 # run continuously, hourly
+./grantwatch -serve :8080    # also serve /api/slack and /api/status
+```
+
+Without Redis variables, state is kept in `state.json` and `findings.jsonl`. For a systemd setup, see `grantwatch.service`; put secrets in `/etc/grantwatch/grantwatch.env`. A Raspberry Pi or a small Indian VPS is enough. Running from a non-datacenter Indian connection is also the fallback if a site turns out to block cloud IP ranges, which shows up as `forbidden` or `reset` from Vercel.
+
+## Configuration
+
+The sources are in `core/config.json`, which is compiled into the binary. Edit it and redeploy, or set `GRANTWATCH_CONFIG_JSON`, or pass `-config` to the CLI. The per-source fields are:
+
+| Field | Meaning |
+|---|---|
+| `url` | The listing page or RSS feed to watch |
+| `fallback_urls` | Alternatives tried in order when `url` fails |
+| `kind` | `"html"` (default) or `"rss"` |
+| `keywords` | Replaces the global keyword list for this source |
+| `require` | An item must *also* contain one of these words |
+| `match_all` | Alert on every new link |
+| `same_host_only` | Ignore links to other sites |
+| `insecure_tls` | Skip certificate checks; a last resort only |
+
+When a source fails 6 checks in a row, grantwatch sends one "Source health warning", so a broken page never looks like a quiet week.
+
+The `analyst` block controls PDF analysis, which runs only when `ANTHROPIC_API_KEY` is set. `model` is the Claude model (`claude-haiku-5-5`). `effort` is how much the model reasons before answering: `low` by default, and `medium` or `high` for documents with complicated tables. `workers` is how many documents are analysed at once, and `max_doc_mb` is the largest document it will download.
+
+## Endpoints
+
+| Path | Auth | Purpose |
+|---|---|---|
+| `/api/cron` | `Authorization: Bearer $CRON_SECRET` | Run one pass (at most one at a time) |
+| `/api/status` | same | Source health; `?diagnose=1` for live tests from the deployment region |
+| `/api/slack` | Slack request signature | `/grants` slash command |

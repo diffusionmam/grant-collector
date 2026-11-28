@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "regions": ["bom1"],
+  "functions": {
+    "api/cron.go": { "maxDuration": 300 },
+    "api/status.go": { "maxDuration": 120 },
+    "api/slack.go": { "maxDuration": 10 }
+  }
+}

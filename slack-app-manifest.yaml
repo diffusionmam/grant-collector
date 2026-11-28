@@ -1,0 +1,25 @@
+# Slack → https://api.slack.com/apps → Create New App → From a manifest.
+# Replace YOUR-PROJECT with your Vercel project's domain first.
+display_information:
+  name: Grantwatch
+  description: New grant releases from India's Ministry of Culture and Ministry of Education, within the hour.
+  background_color: "#1f3a5f"
+features:
+  bot_user:
+    display_name: grantwatch
+    always_online: false
+  slash_commands:
+    - command: /grants
+      url: https://YOUR-PROJECT.vercel.app/api/slack
+      description: Latest grant releases and monitor status
+      usage_hint: "[latest 10 | status | help]"
+      should_escape: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+      - commands
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

@@ -1,0 +1,21 @@
+[Unit]
+Description=grantwatch - hourly monitor for Ministry of Culture / Education grant releases
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/grantwatch -serve 127.0.0.1:8080
+EnvironmentFile=-/etc/grantwatch/grantwatch.env
+StateDirectory=grantwatch
+WorkingDirectory=/var/lib/grantwatch
+DynamicUser=yes
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

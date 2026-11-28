@@ -1,0 +1,749 @@
+package core
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+func init() {
+	// Keep tests hermetic even if the developer's shell has real credentials.
+	for _, k := range []string{"ANTHROPIC_API_KEY", "SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN", "TELEGRAM_BOT_TOKEN",
+		"UPSTASH_REDIS_REST_URL", "KV_REST_API_URL", "VERCEL"} {
+		os.Unsetenv(k)
+	}
+}
+
+// ---------------------------------------------------------------- extraction
+
+func TestExtractLinks(t *testing.T) {
+	base, _ := url.Parse("https://www.indiaculture.gov.in/aboutus-finance-budget")
+	page := `
+	<script>var s = '<a href="/fake">no</a>';</script>
+	<!-- <a href="/commented">no</a> -->
+	<a href="/sites/default/files/Schemes/Details_of_Grants_11062025.pdf" title="x">
+	   Details of grants given to Autonomous Bodies <img src="pdf.png">PDF file that opens in a new Window (120.5 KB)</a>
+	<a href='/sites/default/files/Schemes/Details of Grant/statement_of_ABs.pdf'></a>
+	<a href="mailto:x@gov.in">mail</a> <a href="#top">top</a> <a href="javascript:void(0)">js</a>
+	<a href="https://www.mygov.in/">MyGov</a>
+	<a class=nav href=/press-release>Press &amp; Media</a>`
+
+	got := map[string]string{}
+	for _, it := range ExtractLinks([]byte(page), base, true) {
+		got[it.URL] = it.Title
+	}
+	want := map[string]string{
+		"https://www.indiaculture.gov.in/sites/default/files/Schemes/Details_of_Grants_11062025.pdf":            "Details of grants given to Autonomous Bodies",
+		"https://www.indiaculture.gov.in/sites/default/files/Schemes/Details%20of%20Grant/statement_of_ABs.pdf": "statement of ABs",
+		"https://www.indiaculture.gov.in/press-release":                                                         "Press & Media",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d links, want %d: %#v", len(got), len(want), got)
+	}
+	for u, title := range want {
+		if got[u] != title {
+			t.Errorf("%s: title %q, want %q", u, got[u], title)
+		}
+	}
+	if canonicalKey("https://www.indiaculture.gov.in/a.pdf") != canonicalKey("http://indiaculture.gov.in/a.pdf") {
+		t.Error("canonicalKey should ignore scheme and www.")
+	}
+}
+
+func TestMatchesAnyAndRSS(t *testing.T) {
+	kw := []string{"grant", "sanction", "instalment", "अनुदान"}
+	for _, c := range []struct {
+		it   Item
+		want bool
+	}{
+		{Item{URL: "https://x.gov.in/files/CFPGSanctionOrders/45th_Meeting.pdf", Title: "45th Meeting"}, true},
+		{Item{URL: "https://x.gov.in/a.pdf", Title: "Release of 2nd Instalment"}, true},
+		{Item{URL: "https://x.gov.in/a.pdf", Title: "अनुदान सूची"}, true},
+		{Item{URL: "https://x.gov.in/press-release", Title: "Yoga Day celebrations"}, false},
+	} {
+		if got := matchesAny(c.it, kw); got != c.want {
+			t.Errorf("matchesAny(%q) = %v, want %v", c.it.Title, got, c.want)
+		}
+	}
+
+	feed := "\xef\xbb\xbf" + `<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>
+	<item><title>Ministry of Culture releases grants &amp; awards</title><link>https://pib.gov.in/PressReleasePage.aspx?PRID=1</link><pubDate>Fri, 27 Nov 2026 10:00:00 +0530</pubDate></item>
+	<item><title>Unrelated</title><link>/PressReleasePage.aspx?PRID=2</link></item></channel></rss>`
+	base, _ := url.Parse("https://pib.gov.in/RssMain.aspx")
+	items, err := ParseRSS([]byte(feed), base)
+	if err != nil || len(items) != 2 || items[1].URL != "https://pib.gov.in/PressReleasePage.aspx?PRID=2" {
+		t.Fatalf("ParseRSS: %v %#v", err, items)
+	}
+}
+
+// ---------------------------------------------------------------- robots.txt
+
+func TestRobots(t *testing.T) {
+	drupal := `# Drupal default
+User-agent: *
+Crawl-delay: 10
+Disallow: /admin/
+Disallow: /search/
+Disallow: /user/login/
+Disallow: /*.php$
+Allow: /misc/*.css$`
+	r := parseRobots([]byte(drupal), ProductToken)
+	for path, want := range map[string]bool{
+		"/aboutus-finance-budget": true, "/en/documents-reports-category/miscellaneous": true,
+		"/admin/config": false, "/search/node": false, "/index.php": false, "/index.php?x=1": true,
+	} {
+		if got := r.allowed(path); got != want {
+			t.Errorf("drupal robots: allowed(%q) = %v, want %v", path, got, want)
+		}
+	}
+
+	specific := "User-agent: *\nAllow: /\n\nUser-agent: GrantWatch\nUser-agent: other\nDisallow: /reports\nAllow: /reports/public\n"
+	r = parseRobots([]byte(specific), ProductToken)
+	if r.allowed("/reports/2025") || !r.allowed("/reports/public/x") || !r.allowed("/home") {
+		t.Error("agent-specific group with longest-match not applied correctly")
+	}
+}
+
+// ---------------------------------------------------------------- fake ministry site
+
+type route struct {
+	status int
+	body   string
+	etag   string
+}
+
+type fakeSite struct {
+	mu     sync.Mutex
+	routes map[string]route
+	hits   map[string]int
+}
+
+func newFakeSite() *fakeSite { return &fakeSite{routes: map[string]route{}, hits: map[string]int{}} }
+
+func (s *fakeSite) set(path string, r route) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routes[path] = r
+}
+
+func (s *fakeSite) count(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hits[path]
+}
+
+func (s *fakeSite) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	rt, ok := s.routes[r.URL.Path]
+	s.hits[r.URL.Path]++
+	s.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if rt.etag != "" && r.Header.Get("If-None-Match") == rt.etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if rt.etag != "" {
+		w.Header().Set("ETag", rt.etag)
+	}
+	if rt.status != 0 {
+		w.WriteHeader(rt.status)
+	}
+	io.WriteString(w, rt.body)
+}
+
+func newTestWatcher(t *testing.T, src Source) (*Watcher, *Store, chan Finding) {
+	t.Helper()
+	store, err := OpenStore(context.Background(), &FileBackend{StatePath: filepath.Join(t.TempDir(), "state.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := ParseConfig([]byte(`{"keywords":["grant","sanction","installment"],"sources":[{"name":"x","url":"http://x"}]}`))
+	out := make(chan Finding, 20)
+	if src.Kind == "" {
+		src.Kind = "html"
+	}
+	w := &Watcher{src: src, cfg: cfg, fetcher: NewFetcher("test", 3*time.Second), store: store, out: out, log: quiet, now: time.Now}
+	return w, store, out
+}
+
+func TestWatcherLifecycle(t *testing.T) {
+	site := newFakeSite()
+	srv := httptest.NewServer(site)
+	defer srv.Close()
+
+	page := `<a href="/files/Details_of_Grants_2024.pdf">Details of Grants 2024-25</a><a href="/about">About us</a>`
+	site.set("/finance", route{body: page, etag: `"v1"`})
+	w, store, out := newTestWatcher(t, Source{Name: "test", Ministry: "Ministry of Culture", URL: srv.URL + "/finance", SameHostOnly: true})
+	ctx := context.Background()
+
+	if rep := w.Check(ctx); rep.Status != "baseline" || len(out) != 0 {
+		t.Fatalf("first run should record a quiet baseline, got %+v and %d findings", rep, len(out))
+	}
+	if rep := w.Check(ctx); rep.Status != "not_modified" {
+		t.Fatalf("want not_modified via ETag, got %+v", rep)
+	}
+
+	site.set("/finance", route{etag: `"v2"`, body: page +
+		`<a href="/files/CFPGSanctionOrders/46th_Meeting_1st_installment.pdf">46th Meeting 1st installment</a><a href="/events/yoga-day">Yoga Day</a>`})
+	rep := w.Check(ctx)
+	if rep.Status != "ok" || rep.New != 2 || rep.GrantRelated != 1 || len(out) != 1 {
+		t.Fatalf("want exactly one grant finding, got %+v and %d findings", rep, len(out))
+	}
+	if f := <-out; !strings.HasSuffix(f.URL, "46th_Meeting_1st_installment.pdf") || f.Kind != "grant" {
+		t.Fatalf("unexpected finding %+v", f)
+	}
+
+	// The page turns into a firewall block page: one health alert after 6 failures.
+	site.set("/finance", route{body: "<html><body>The requested URL was rejected. Your support ID is: 123</body></html>"})
+	for i := 0; i < unhealthyAfter+2; i++ {
+		rep = w.Check(ctx)
+	}
+	if rep.Status != "failed" || !strings.HasPrefix(rep.Error, "bot_challenge") {
+		t.Fatalf("want classified failure, got %+v", rep)
+	}
+	if len(out) != 1 || (<-out).Kind != "health" {
+		t.Fatal("want exactly one health alert")
+	}
+
+	// State survives a restart.
+	if err := store.Save(ctx); err != nil {
+		t.Fatal(err)
+	}
+	re, _ := OpenStore(ctx, store.backend)
+	if n := len(re.src["test"].Seen); n != 4 {
+		t.Fatalf("want 4 remembered links after reload, got %d", n)
+	}
+}
+
+func TestFallbackURL(t *testing.T) {
+	site := newFakeSite()
+	srv := httptest.NewServer(site)
+	defer srv.Close()
+	site.set("/primary", route{status: 403, body: "Forbidden"})
+	site.set("/mirror", route{body: `<a href="/files/sanction_order.pdf">Sanction order</a>`})
+
+	w, _, _ := newTestWatcher(t, Source{Name: "fb", URL: srv.URL + "/primary", FallbackURLs: []string{srv.URL + "/mirror"}})
+	rep := w.Check(context.Background())
+	if rep.Status != "baseline" || !strings.HasSuffix(rep.URL, "/mirror") || rep.Links != 1 {
+		t.Fatalf("want success via fallback, got %+v", rep)
+	}
+}
+
+func TestRobotsDisallowStopsPolling(t *testing.T) {
+	site := newFakeSite()
+	srv := httptest.NewServer(site)
+	defer srv.Close()
+	site.set("/robots.txt", route{body: "User-agent: *\nDisallow: /private/\n"})
+	site.set("/private/grants", route{body: `<a href="/g.pdf">grant</a>`})
+
+	w, _, _ := newTestWatcher(t, Source{Name: "r", URL: srv.URL + "/private/grants"})
+	rep := w.Check(context.Background())
+	if rep.Status != "failed" || !strings.Contains(rep.Error, "robots.txt disallows") {
+		t.Fatalf("want robots failure, got %+v", rep)
+	}
+	if site.count("/private/grants") != 0 {
+		t.Fatal("a disallowed page must not be fetched")
+	}
+}
+
+// ---------------------------------------------------------------- failure classification
+
+func TestClassification(t *testing.T) {
+	// A server that accepts connections and never answers: what a geo-fence
+	// that silently drops traffic looks like.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	f := NewFetcher("test", 300*time.Millisecond)
+	_, err = f.fetch(context.Background(), "http://"+ln.Addr().String()+"/", getOpts{maxBytes: 1 << 20, attempts: 1})
+	if code, hint := classifyErr(err); code != "timeout" || !strings.Contains(hint, "bom1") {
+		t.Fatalf("silent server: got %q (%v)", code, err)
+	}
+
+	for _, c := range []struct {
+		r    Response
+		want string
+	}{
+		{Response{Status: 403}, "forbidden"},
+		{Response{Status: 429}, "rate_limited"},
+		{Response{Status: 200, Body: []byte("Request Rejected. Your support ID is: 99")}, "bot_challenge"},
+		{Response{Status: 200, Body: []byte("<html>hello</html>")}, "no_links"},
+	} {
+		links := 0
+		if code, _ := classifyResponse(&c.r, links); code != c.want {
+			t.Errorf("classifyResponse(%d) = %s, want %s", c.r.Status, code, c.want)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- TLS: missing intermediate
+
+func TestMissingIntermediateIsFetchedViaAIA(t *testing.T) {
+	aiaSrv := httptest.NewServer(nil) // handler set below once the intermediate exists
+	defer aiaSrv.Close()
+
+	roots, leafWithAIA, interDER := testChain(t, aiaSrv.URL+"/inter.crt")
+	var hits atomic.Int32
+	aiaSrv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.Write(interDER) })
+
+	serve := func(cert tls.Certificate) *httptest.Server {
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
+		s.TLS = &tls.Config{Certificates: []tls.Certificate{cert}} // leaf only: the intermediate is missing
+		s.StartTLS()
+		return s
+	}
+	good := serve(leafWithAIA)
+	defer good.Close()
+
+	f := newFetcher("test", 5*time.Second, roots)
+	resp, err := f.fetch(context.Background(), good.URL, getOpts{maxBytes: 1 << 20, attempts: 1})
+	if err != nil || resp.Status != 200 || hits.Load() != 1 {
+		t.Fatalf("incomplete chain should be repaired via one AIA download, got err=%v hits=%d", err, hits.Load())
+	}
+	// A fresh TLS handshake reuses the cached intermediate instead of downloading it again.
+	f.secure.Transport.(*http.Transport).CloseIdleConnections()
+	if _, err := f.fetch(context.Background(), good.URL+"/again", getOpts{maxBytes: 1 << 20, attempts: 1}); err != nil || hits.Load() != 1 {
+		t.Fatalf("intermediate should be cached, err=%v hits=%d", err, hits.Load())
+	}
+
+	_, leafNoAIA, _ := testChain(t, "")
+	bad := serve(leafNoAIA)
+	defer bad.Close()
+	_, err = f.fetch(context.Background(), bad.URL, getOpts{maxBytes: 1 << 20, attempts: 1})
+	if code, _ := classifyErr(err); code != "tls_untrusted" {
+		t.Fatalf("unverifiable chain must be rejected as tls_untrusted, got %q (%v)", code, err)
+	}
+}
+
+func testChain(t *testing.T, aiaURL string) (*x509.CertPool, tls.Certificate, []byte) {
+	t.Helper()
+	key := func() *ecdsa.PrivateKey { k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader); return k }
+	now := time.Now()
+	rootKey, interKey, leafKey := key(), key(), key()
+	ca := func(serial int64, cn string) *x509.Certificate {
+		return &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: cn},
+			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true,
+			BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	}
+	rootTmpl := ca(1, "Test Root")
+	rootDER, _ := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	root, _ := x509.ParseCertificate(rootDER)
+	interDER, _ := x509.CreateCertificate(rand.Reader, ca(2, "Test Intermediate"), root, &interKey.PublicKey, rootKey)
+	inter, _ := x509.ParseCertificate(interDER)
+	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+	if aiaURL != "" {
+		leafTmpl.IssuingCertificateURL = []string{aiaURL}
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, inter, &leafKey.PublicKey, interKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	return pool, tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}, interDER
+}
+
+// ---------------------------------------------------------------- Upstash Redis backend
+
+type fakeUpstash struct {
+	mu    sync.Mutex
+	kv    map[string]string
+	lists map[string][]string
+}
+
+func (f *fakeUpstash) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer tok" {
+		w.WriteHeader(401)
+		json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
+		return
+	}
+	var a []string
+	json.NewDecoder(r.Body).Decode(&a)
+	reply := func(v any) { json.NewEncoder(w).Encode(map[string]any{"result": v}) }
+	switch strings.ToUpper(a[0]) {
+	case "GET":
+		if v, ok := f.kv[a[1]]; ok {
+			reply(v)
+		} else {
+			reply(nil)
+		}
+	case "SET":
+		if len(a) > 3 && strings.EqualFold(a[3], "NX") {
+			if _, exists := f.kv[a[1]]; exists {
+				reply(nil)
+				return
+			}
+		}
+		f.kv[a[1]] = a[2]
+		reply("OK")
+	case "LPUSH":
+		for _, v := range a[2:] {
+			f.lists[a[1]] = append([]string{v}, f.lists[a[1]]...)
+		}
+		reply(len(f.lists[a[1]]))
+	case "LTRIM", "LRANGE":
+		l := f.lists[a[1]]
+		start, _ := strconv.Atoi(a[2])
+		stop, _ := strconv.Atoi(a[3])
+		if stop >= len(l) {
+			stop = len(l) - 1
+		}
+		var part []string
+		if start <= stop {
+			part = append(part, l[start:stop+1]...)
+		}
+		if strings.ToUpper(a[0]) == "LTRIM" {
+			f.lists[a[1]] = part
+			reply("OK")
+		} else {
+			reply(part)
+		}
+	case "EVAL":
+		if f.kv[a[3]] == a[4] {
+			delete(f.kv, a[3])
+			reply(1)
+		} else {
+			reply(0)
+		}
+	default:
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "unknown command " + a[0]})
+	}
+}
+
+func TestRedisBackend(t *testing.T) {
+	srv := httptest.NewServer(&fakeUpstash{kv: map[string]string{}, lists: map[string][]string{}})
+	defer srv.Close()
+	ctx := context.Background()
+	b := NewRedisBackend(srv.URL, "tok")
+
+	if raw, err := b.LoadState(ctx); err != nil || raw != nil {
+		t.Fatalf("empty state: %q %v", raw, err)
+	}
+	if err := b.SaveState(ctx, []byte(`{"a":{"initialized":true}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := b.LoadState(ctx); string(raw) != `{"a":{"initialized":true}}` {
+		t.Fatalf("state round-trip: %q", raw)
+	}
+
+	b.AppendFindings(ctx, []Finding{{Kind: "grant", Title: "first"}, {Kind: "grant", Title: "second"}})
+	b.AppendFindings(ctx, []Finding{{Kind: "grant", Title: "third"}})
+	got, err := b.RecentFindings(ctx, 2)
+	if err != nil || len(got) != 2 || got[0].Title != "third" || got[1].Title != "second" {
+		t.Fatalf("want newest first, got %+v %v", got, err)
+	}
+
+	unlock, ok, err := b.TryLock(ctx, time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("first lock should succeed: %v", err)
+	}
+	if _, ok2, _ := b.TryLock(ctx, time.Minute); ok2 {
+		t.Fatal("second lock must fail while the first is held")
+	}
+	unlock()
+	if _, ok3, _ := b.TryLock(ctx, time.Minute); !ok3 {
+		t.Fatal("lock should be free after unlock")
+	}
+
+	if _, err := NewRedisBackend(srv.URL, "wrong").LoadState(ctx); err == nil {
+		t.Fatal("bad token must surface an error")
+	}
+}
+
+// ---------------------------------------------------------------- HTTP endpoints
+
+func testServer(t *testing.T, siteURL string) *Server {
+	t.Helper()
+	cfg, err := ParseConfig([]byte(fmt.Sprintf(`{"keywords":["grant"],"sources":[
+		{"name":"culture-finance-budget","ministry":"Ministry of Culture","url":%q}]}`, siteURL)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	return &Server{Config: cfg, Logger: quiet,
+		Backend: &FileBackend{StatePath: filepath.Join(dir, "state.json"), FindingsPath: filepath.Join(dir, "findings.jsonl")}}
+}
+
+func TestCronEndpoint(t *testing.T) {
+	site := newFakeSite()
+	srv := httptest.NewServer(site)
+	defer srv.Close()
+	site.set("/finance", route{body: `<a href="/g/grant_release.pdf">Grant release</a>`})
+	s := testServer(t, srv.URL+"/finance")
+	t.Setenv("CRON_SECRET", "s3cret")
+
+	rec := httptest.NewRecorder()
+	s.Cron(rec, httptest.NewRequest("GET", "/api/cron", nil))
+	if rec.Code != 401 {
+		t.Fatalf("unauthenticated run must be refused, got %d", rec.Code)
+	}
+
+	req := httptest.NewRequest("GET", "/api/cron", nil)
+	req.Header.Set("Authorization", "Bearer s3cret")
+	rec = httptest.NewRecorder()
+	s.Cron(rec, req)
+	var body struct {
+		Sources []SourceReport `json:"sources"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != 200 || len(body.Sources) != 1 || body.Sources[0].Status != "baseline" {
+		t.Fatalf("want a baseline run, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func signedSlackRequest(secret, body string) *http.Request {
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("v0:" + ts + ":" + body))
+	req := httptest.NewRequest("POST", "/api/slack", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Slack-Request-Timestamp", ts)
+	req.Header.Set("X-Slack-Signature", "v0="+hex.EncodeToString(mac.Sum(nil)))
+	return req
+}
+
+func TestSlackCommand(t *testing.T) {
+	s := testServer(t, "https://example.invalid/")
+	t.Setenv("SLACK_SIGNING_SECRET", "shh")
+	ctx := context.Background()
+	s.Backend.AppendFindings(ctx, []Finding{{Kind: "grant", Source: "culture-finance-budget", Ministry: "Ministry of Culture",
+		Title: "Release of 1st Instalment <46th CFPG>", URL: "https://www.indiaculture.gov.in/a.pdf", FoundAt: time.Now(),
+		Analysis: &Analysis{IsGrantRelease: true, TotalINR: 2500000, GranteeCount: 3}}})
+
+	reply := func(req *http.Request) (int, string) {
+		rec := httptest.NewRecorder()
+		s.Slack(rec, req)
+		var out struct{ Text string }
+		json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out.Text
+	}
+
+	unsigned := httptest.NewRequest("POST", "/api/slack", strings.NewReader("command=%2Fgrants&text="))
+	if code, _ := reply(unsigned); code != 401 {
+		t.Fatalf("unsigned request must be rejected, got %d", code)
+	}
+
+	code, text := reply(signedSlackRequest("shh", "command=%2Fgrants&text="))
+	if code != 200 || !strings.Contains(text, "<https://www.indiaculture.gov.in/a.pdf|Release of 1st Instalment &lt;46th CFPG&gt;>") ||
+		!strings.Contains(text, "₹25.00 lakh · 3 grantee(s)") {
+		t.Fatalf("latest: %d %q", code, text)
+	}
+
+	if _, text = reply(signedSlackRequest("shh", "command=%2Fgrants&text=status")); !strings.Contains(text, "culture-finance-budget") {
+		t.Fatalf("status: %q", text)
+	}
+
+	old := signedSlackRequest("shh", "command=%2Fgrants&text=")
+	old.Header.Set("X-Slack-Request-Timestamp", strconv.FormatInt(time.Now().Add(-10*time.Minute).Unix(), 10))
+	if code, _ := reply(old); code != 401 {
+		t.Fatal("stale (replayed) requests must be rejected")
+	}
+}
+
+func TestFormatMessage(t *testing.T) {
+	msg := FormatMessage([]Finding{
+		{Kind: "grant", Source: "culture-finance-budget", Ministry: "Ministry of Culture", Title: "Details of Grants",
+			URL: "https://x/a.pdf", Analysis: &Analysis{IsGrantRelease: true, TotalINR: 44520000000, GranteeCount: 38,
+				Grantees: []Grantee{{Name: "PMML", AmountINR: 445200000}}, Scheme: "GIA to Autonomous Bodies"}},
+		{Kind: "health", Source: "moe-misc-documents", Ministry: "Ministry of Education", Title: "failed 6 checks", URL: "https://y"},
+	}, time.Date(2026, 11, 27, 8, 35, 0, 0, time.UTC))
+	for _, want := range []string{"1 new grant-related item(s) · 27 Nov 2026, 14:05 IST", "₹4452.00 crore",
+		"38 grantee(s)", "largest: PMML ₹44.52 crore", "Source health warning"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("message missing %q:\n%s", want, msg)
+		}
+	}
+}
+
+func TestEmbeddedConfigLoads(t *testing.T) {
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Sources) != 6 || !strings.HasPrefix(cfg.UserAgentString(), "Mozilla/5.0 (compatible; grantwatch/") {
+		t.Fatalf("unexpected embedded config: %d sources, UA %q", len(cfg.Sources), cfg.UserAgentString())
+	}
+	if cfg.Analyst.Model != "claude-haiku-5-5" || cfg.Analyst.Effort != "low" {
+		t.Fatalf("unexpected analyst config: %+v", cfg.Analyst)
+	}
+}
+
+// ---------------------------------------------------------------- deployment robustness
+
+// The whole Vercel path: a baseline run, then a run that finds a new grant
+// document, records it for /grants, and remembers it for the next run.
+func TestCronFindsNewDocumentAndRemembersIt(t *testing.T) {
+	site := newFakeSite()
+	srv := httptest.NewServer(site)
+	defer srv.Close()
+	page := `<a href="/g/old_grant.pdf">Grant release 2024</a>`
+	site.set("/finance", route{body: page})
+	s := testServer(t, srv.URL+"/finance")
+	t.Setenv("CRON_SECRET", "s3cret")
+
+	run := func() []SourceReport {
+		req := httptest.NewRequest("GET", "/api/cron", nil)
+		req.Header.Set("Authorization", "Bearer s3cret")
+		rec := httptest.NewRecorder()
+		s.Cron(rec, req)
+		var body struct {
+			Sources []SourceReport `json:"sources"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != 200 {
+			t.Fatalf("cron: %d %s", rec.Code, rec.Body.String())
+		}
+		return body.Sources
+	}
+	if r := run(); r[0].Status != "baseline" {
+		t.Fatalf("want baseline, got %+v", r[0])
+	}
+	site.set("/finance", route{body: page + `<a href="/g/new_grant_release.pdf">Release of grant 2025</a>`})
+	if r := run(); r[0].Status != "ok" || r[0].New != 1 || r[0].GrantRelated != 1 {
+		t.Fatalf("want one new grant document, got %+v", r[0])
+	}
+	fs, err := s.Backend.RecentFindings(context.Background(), 5)
+	if err != nil || len(fs) != 1 || !strings.HasSuffix(fs[0].URL, "/g/new_grant_release.pdf") {
+		t.Fatalf("want the finding recorded for /grants, got %+v, %v", fs, err)
+	}
+	if r := run(); r[0].Status != "unchanged" {
+		t.Fatalf("an unchanged page must not alert again, got %+v", r[0])
+	}
+}
+
+// In a single-pass run nothing is saved until the alerts have gone out, so a
+// function killed mid-run cannot mark documents as seen without alerting.
+func TestSinglePassRunSavesOnlyAfterAlerts(t *testing.T) {
+	site := newFakeSite()
+	srv := httptest.NewServer(site)
+	defer srv.Close()
+	site.set("/finance", route{body: `<a href="/g/grant.pdf">Grant release</a>`})
+
+	w, store, _ := newTestWatcher(t, Source{Name: "test", URL: srv.URL + "/finance"})
+	w.deferSave = true
+	if rep := w.Check(context.Background()); rep.Status != "baseline" {
+		t.Fatalf("want baseline, got %+v", rep)
+	}
+	if raw, _ := store.backend.LoadState(context.Background()); raw != nil {
+		t.Fatalf("a deferred watcher must not save on its own, found %s", raw)
+	}
+
+	cfg, _ := ParseConfig([]byte(fmt.Sprintf(`{"keywords":["grant"],"sources":[{"name":"test","url":%q}]}`, srv.URL+"/finance")))
+	Run(context.Background(), cfg, store, store.backend, RunOptions{Once: true, Logger: quiet})
+	re, err := OpenStore(context.Background(), store.backend)
+	if err != nil || len(re.src["test"].Seen) != 1 {
+		t.Fatalf("want state saved at the end of the run, got %+v, %v", re.src["test"], err)
+	}
+}
+
+func TestRunBudgetFromEnv(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		want time.Duration
+	}{
+		{"", defaultRunBudget},
+		{"35s", 35 * time.Second},
+		{"10m", 10 * time.Minute},
+		{"5s", defaultRunBudget},   // too short to do anything useful
+		{"soon", defaultRunBudget}, // not a duration
+	} {
+		t.Setenv("GRANTWATCH_RUN_BUDGET", c.env)
+		if got := runBudget(quiet); got != c.want {
+			t.Errorf("GRANTWATCH_RUN_BUDGET=%q: got %v, want %v", c.env, got, c.want)
+		}
+	}
+}
+
+func TestAnalystRequestAndCutOffReply(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		got   map[string]any
+		reply = `{"stop_reason":"end_turn","content":[{"type":"thinking","thinking":"","signature":"sig"},` +
+			`{"type":"text","text":"{\"is_grant_release\":true,\"total_amount_inr\":2500000,\"grantee_count\":3}"}]}`
+	)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != "k" || r.Header.Get("anthropic-version") != "2023-06-01" {
+			http.Error(w, `{"error":"bad headers"}`, http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		got = nil
+		json.NewDecoder(r.Body).Decode(&got)
+		io.WriteString(w, reply)
+	}))
+	defer api.Close()
+	docs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "<p>Sanction order: release of Rs. 25 lakh to 3 institutions.</p>")
+	}))
+	defer docs.Close()
+
+	cfg, _ := ParseConfig([]byte(`{"sources":[{"name":"x","url":"http://x"}]}`))
+	a := &Analyst{apiKey: "k", model: cfg.Analyst.Model, version: "2023-06-01", effort: cfg.Analyst.Effort,
+		endpoint: api.URL, maxBytes: 1 << 20, fetcher: NewFetcher("test", 3*time.Second), client: api.Client(), log: quiet}
+
+	f := Finding{Kind: "grant", Ministry: "Ministry of Culture", Title: "Release of grant", URL: docs.URL + "/order"}
+	a.Enrich(context.Background(), &f)
+	if f.Analysis == nil || !f.Analysis.IsGrantRelease || f.Analysis.TotalINR != 2500000 || f.Analysis.GranteeCount != 3 {
+		t.Fatalf("want the analysis parsed from the text block, got %+v", f.Analysis)
+	}
+	mu.Lock()
+	oc, _ := got["output_config"].(map[string]any)
+	if got["model"] != "claude-haiku-5-5" || got["max_tokens"] != float64(analystMaxTokens) || oc["effort"] != "low" {
+		t.Fatalf("unexpected request body: %v", got)
+	}
+	// A reply cut off at max_tokens is half a JSON object: the alert goes
+	// out without analysis rather than with a fragment.
+	reply = `{"stop_reason":"max_tokens","content":[{"type":"text","text":"{\"is_grant_rel"}]}`
+	mu.Unlock()
+	f = Finding{Kind: "grant", Ministry: "Ministry of Culture", Title: "Release of grant", URL: docs.URL + "/order"}
+	a.Enrich(context.Background(), &f)
+	if f.Analysis != nil {
+		t.Fatalf("a cut-off reply must leave no analysis, got %+v", f.Analysis)
+	}
+}

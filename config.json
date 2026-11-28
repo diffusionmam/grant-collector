@@ -1,0 +1,68 @@
+{
+  "interval": "1h",
+  "jitter": "2m",
+  "timeout": "40s",
+  "contact": "",
+  "state_file": "state.json",
+  "findings_file": "findings.jsonl",
+  "alert_on_first_run": false,
+
+  "keywords": [
+    "grant", "sanction", "financial assistance", "instalment", "installment",
+    "release of", "funds released", "central assistance",
+    "अनुदान", "स्वीकृति", "वित्तीय सहायता"
+  ],
+
+  "analyst": {
+    "enabled": true,
+    "model": "claude-haiku-5-5",
+    "workers": 2,
+    "max_doc_mb": 20
+  },
+
+  "sources": [
+    {
+      "name": "culture-finance-budget",
+      "ministry": "Ministry of Culture",
+      "url": "https://www.indiaculture.gov.in/aboutus-finance-budget",
+      "fallback_urls": ["https://indiaculture.gov.in/aboutus-finance-budget"],
+      "same_host_only": true
+    },
+    {
+      "name": "culture-press-releases",
+      "ministry": "Ministry of Culture",
+      "url": "https://www.indiaculture.gov.in/press-release",
+      "fallback_urls": ["https://indiaculture.gov.in/press-release"],
+      "same_host_only": true
+    },
+    {
+      "name": "moe-dosel-documents",
+      "ministry": "Ministry of Education (School Education & Literacy)",
+      "url": "https://www.education.gov.in/en/documnets-reports-departments/dept-school-education-literacy",
+      "fallback_urls": ["https://education.gov.in/en/documnets-reports-departments/dept-school-education-literacy"],
+      "same_host_only": true
+    },
+    {
+      "name": "moe-misc-documents",
+      "ministry": "Ministry of Education",
+      "url": "https://www.education.gov.in/en/documents-reports-category/miscellaneous",
+      "fallback_urls": ["https://education.gov.in/en/documents-reports-category/miscellaneous"],
+      "same_host_only": true
+    },
+    {
+      "name": "moe-dosel-pib-releases",
+      "ministry": "Ministry of Education (School Education & Literacy)",
+      "url": "https://dsel.education.gov.in/taxonomy/term/182"
+    },
+    {
+      "name": "pib-english-releases",
+      "ministry": "PIB (filtered to culture/education)",
+      "url": "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3",
+      "kind": "rss",
+      "require": [
+        "culture", "education", "school", "university", "akademi", "shiksha",
+        "sanskriti", "museum", "heritage", "संस्कृति", "शिक्षा"
+      ]
+    }
+  ]
+}

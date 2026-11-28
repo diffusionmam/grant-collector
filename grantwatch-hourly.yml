@@ -1,0 +1,25 @@
+# Triggers one grantwatch pass every hour. Works on Vercel's free Hobby plan,
+# whose built-in cron jobs can only run once a day.
+# Needs two repository secrets: GRANTWATCH_URL (https://your-project.vercel.app)
+# and CRON_SECRET (the same value as in Vercel).
+name: grantwatch hourly
+on:
+  schedule:
+    - cron: "7 * * * *" # every hour at :07 UTC; GitHub may start it a few minutes late
+  workflow_dispatch: {}
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Run one pass on Vercel
+        env:
+          GRANTWATCH_URL: ${{ secrets.GRANTWATCH_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          code=$(curl --silent --show-error --max-time 300 -o out.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${CRON_SECRET}" "${GRANTWATCH_URL%/}/api/cron")
+          cat out.json; echo
+          # 409 means a run was already in progress, which is fine.
+          [ "$code" = "200" ] || [ "$code" = "409" ]
