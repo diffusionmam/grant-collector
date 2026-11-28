@@ -27,7 +27,7 @@ grantwatch also **obeys robots.txt**, checked once a day. If a site disallows a 
 
 ## Deploy on Vercel
 
-1. **Push this folder to a GitHub repo** (this folder must be the repo root, so `go.mod` is at the top level) and import it at vercel.com/new. No framework or build settings are needed: `vercel.json` selects the "Other" framework preset, Vercel builds the Go functions in `api/`, and it reads the Go version from `go.mod`.
+1. **Push this folder to a GitHub repo** and import it at vercel.com/new. If this folder sits inside the repo rather than at its top level, open **Settings → Build and Deployment** in Vercel and set **Root Directory** to the folder's name, so Vercel finds `go.mod` and `api/`. No other settings are needed: `vercel.json` selects the "Other" framework preset, Vercel builds the Go functions in `api/`, and it reads the Go version from `go.mod`. GitHub runs workflows only from `.github/workflows/` at the top level of the repo, so the hourly workflow must live there.
 2. **Add storage.** In the project, open **Storage**, choose **Create Database**, select **Upstash Redis** (pick the region closest to Mumbai), and connect it to the project. This sets the Redis environment variables automatically. Vercel functions keep nothing on disk between runs, so state lives in Redis.
 3. **Add environment variables** under Settings → Environment Variables (see `.env.example`). At minimum, add `CRON_SECRET`, a long random string such as the output of `openssl rand -hex 32`. Add the Slack variables after the Slack step below.
 4. **Redeploy**, then test from Mumbai:

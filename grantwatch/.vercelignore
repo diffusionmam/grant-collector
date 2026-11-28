@@ -1,0 +1,5 @@
+state.json
+findings.jsonl
+.env
+.env.local
+grantwatch.service

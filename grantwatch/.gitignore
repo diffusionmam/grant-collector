@@ -1,0 +1,7 @@
+state.json
+state.json.tmp
+findings.jsonl
+.env
+.env.local
+/grantwatch
+.vercel
