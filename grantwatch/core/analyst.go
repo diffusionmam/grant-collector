@@ -72,19 +72,26 @@ Extract the grant, grant-in-aid, or financial assistance release it records. Rep
 
 Rules: amounts are plain rupees as numbers (1 lakh = 100000, 1 crore = 10000000; tables often say "Rs. in lakhs" in a header). List at most 15 grantees, largest first; grantee_count is the full count. "date" is the sanction or release date as written. "summary" is one sentence under 30 words. Use "" or 0 when the document does not say. Never guess.`
 
+// Enrich downloads a finding's document and asks Claude about it. Run
+// downloads each document once and calls enrichDoc directly.
 func (a *Analyst) Enrich(ctx context.Context, f *Finding) {
 	if f.Kind != "grant" || f.URL == "" {
-		return
-	}
-	// On Vercel the run has a hard time limit; an alert without analysis
-	// beats no alert at all.
-	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < 60*time.Second {
-		a.log.Info("analyst skipped: not enough time left in this run", "url", f.URL)
 		return
 	}
 	resp, err := a.fetcher.Get(ctx, f.URL, f.insecureTLS, "", "", a.maxBytes)
 	if err != nil || resp.Status != http.StatusOK {
 		a.log.Warn("analyst could not download document", "url", f.URL, "err", err)
+		return
+	}
+	a.enrichDoc(ctx, f, resp)
+}
+
+// enrichDoc asks Claude about a document that has already been downloaded.
+func (a *Analyst) enrichDoc(ctx context.Context, f *Finding, resp *Response) {
+	// On Vercel the run has a hard time limit; an alert without analysis
+	// beats no alert at all.
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < 60*time.Second {
+		a.log.Info("analyst skipped: not enough time left in this run", "url", f.URL)
 		return
 	}
 

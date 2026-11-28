@@ -1,6 +1,8 @@
 package core
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -682,12 +684,22 @@ func TestCronFindsNewDocumentAndRemembersIt(t *testing.T) {
 		t.Fatalf("want baseline, got %+v", r[0])
 	}
 	site.set("/finance", route{body: page + `<a href="/g/new_grant_release.pdf">Release of grant 2025</a>`})
+	site.set("/g/new_grant_release.pdf", route{body: string(simplePDF(
+		"Government of India", "Subject: Release of 2nd instalment of grant-in-aid to Lalit Kala Akademi - reg.",
+		"The undersigned is directed to convey the sanction of the President."))})
 	if r := run(); r[0].Status != "ok" || r[0].New != 1 || r[0].GrantRelated != 1 {
 		t.Fatalf("want one new grant document, got %+v", r[0])
 	}
 	fs, err := s.Backend.RecentFindings(context.Background(), 5)
 	if err != nil || len(fs) != 1 || !strings.HasSuffix(fs[0].URL, "/g/new_grant_release.pdf") {
 		t.Fatalf("want the finding recorded for /grants, got %+v, %v", fs, err)
+	}
+	const subject = "Release of 2nd instalment of grant-in-aid to Lalit Kala Akademi"
+	if fs[0].Description != subject {
+		t.Fatalf("want the PDF's subject as the description, got %q", fs[0].Description)
+	}
+	if latest := s.slackLatest(context.Background(), 5); !strings.Contains(latest, subject) {
+		t.Fatalf("/grants should show the description, got %q", latest)
 	}
 	if r := run(); r[0].Status != "unchanged" {
 		t.Fatalf("an unchanged page must not alert again, got %+v", r[0])
@@ -784,5 +796,205 @@ func TestAnalystRequestAndCutOffReply(t *testing.T) {
 	a.Enrich(context.Background(), &f)
 	if f.Analysis != nil {
 		t.Fatalf("a cut-off reply must leave no analysis, got %+v", f.Analysis)
+	}
+}
+
+// ---------------------------------------------------------------- descriptions
+
+type testObj struct {
+	num    int
+	dict   string
+	stream []byte // nil for an object that is not a stream
+}
+
+// buildPDF assembles a minimal PDF. grantwatch finds objects by scanning the
+// file, so no cross-reference table is needed.
+func buildPDF(objs ...testObj) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+	for _, o := range objs {
+		fmt.Fprintf(&b, "%d 0 obj\n", o.num)
+		if o.stream == nil {
+			b.WriteString(o.dict)
+		} else {
+			fmt.Fprintf(&b, "<< %s /Length %d >>\nstream\n", o.dict, len(o.stream))
+			b.Write(o.stream)
+			b.WriteString("\nendstream")
+		}
+		b.WriteString("\nendobj\n")
+	}
+	b.WriteString("trailer\n<< /Root 1 0 R >>\n%%EOF\n")
+	return b.Bytes()
+}
+
+func deflate(s string) []byte {
+	var b bytes.Buffer
+	w := zlib.NewWriter(&b)
+	io.WriteString(w, s)
+	w.Close()
+	return b.Bytes()
+}
+
+// simplePDF is a one-page PDF in a standard font, one line of text per argument.
+func simplePDF(lines ...string) []byte {
+	var c strings.Builder
+	c.WriteString("BT /F1 12 Tf 72 760 Td\n")
+	for i, ln := range lines {
+		if i > 0 {
+			c.WriteString("0 -16 Td\n")
+		}
+		fmt.Fprintf(&c, "(%s) Tj\n", strings.NewReplacer(`\`, `\\`, "(", `\(`, ")", `\)`).Replace(ln))
+	}
+	c.WriteString("ET")
+	return buildPDF(
+		testObj{num: 1, dict: "<< /Type /Catalog /Pages 2 0 R >>"},
+		// Resources on the page tree node, inherited by the page.
+		testObj{num: 2, dict: "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> >> >>"},
+		testObj{num: 3, dict: "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>"},
+		testObj{num: 4, stream: []byte(c.String())},
+		testObj{num: 5, dict: "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"},
+	)
+}
+
+// cidHex encodes s as two-byte character codes, the way Word writes text.
+func cidHex(s string) string {
+	var b strings.Builder
+	b.WriteByte('<')
+	for _, r := range s {
+		fmt.Fprintf(&b, "%04X", r)
+	}
+	b.WriteByte('>')
+	return b.String()
+}
+
+func TestPDFSubjectSimpleFont(t *testing.T) {
+	pdf := simplePDF(
+		"Government of India", "Ministry of Culture",
+		"Subject: Release of grant-in-aid to State Akademis under the",
+		"Kala Sanskriti Vikas Yojana for 2026-27 \x96 reg.", // \x96 is an en dash in WinAnsiEncoding
+		"The undersigned is directed to convey the sanction of the President.",
+	)
+	want := "Release of grant-in-aid to State Akademis under the Kala Sanskriti Vikas Yojana for 2026-27"
+	if got := describeDocument(pdf, "application/pdf"); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+// What Word produces: compressed content, a composite font with two-byte codes
+// and a ToUnicode map, the font dictionary inside an object stream, kerning in
+// TJ arrays, and the "Subject:" label drawn separately on the same baseline.
+func TestPDFSubjectWordStyle(t *testing.T) {
+	content := strings.Join([]string{
+		"BT /F1 1 Tf 11 0 0 11 72 740 Tm " + cidHex("Government of India – Ministry of Culture") + " Tj ET",
+		"BT /F1 1 Tf 11 0 0 11 72 700 Tm [" + cidHex("Subject:") + "] TJ ET",
+		"BT /F1 1 Tf 11 0 0 11 130 700 Tm [" + cidHex("Closure of grant recommended to grantees") + "] TJ ET",
+		"BT /F1 1 Tf 11 0 0 11 72 687 Tm [" + cidHex("selected under 45th Meeting") + " -300 " + cidHex("of CFPGS.") + "] TJ ET",
+		"BT /F1 1 Tf 11 0 0 11 72 660 Tm " + cidHex("The undersigned is directed to refer to the subject cited above.") + " Tj ET",
+	}, "\n")
+	cmap := "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n" +
+		"1 begincodespacerange <0000> <FFFF> endcodespacerange\n" +
+		"1 beginbfchar <2013> <2013> endbfchar\n" +
+		"1 beginbfrange <0020> <007E> <0020> endbfrange\n" +
+		"endcmap CMapName currentdict /CMap defineresource pop end end"
+	header := "5 0 "
+	packed := header + "<< /Type /Font /Subtype /Type0 /BaseFont /Calibri /Encoding /Identity-H /ToUnicode 7 0 R >>"
+	pdf := buildPDF(
+		testObj{num: 1, dict: "<< /Type /Catalog /Pages 2 0 R >>"},
+		testObj{num: 2, dict: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"},
+		testObj{num: 3, dict: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"},
+		testObj{num: 4, dict: "/Filter /FlateDecode", stream: deflate(content)},
+		testObj{num: 7, stream: []byte(cmap)},
+		testObj{num: 8, dict: fmt.Sprintf("/Type /ObjStm /N 1 /First %d /Filter /FlateDecode", len(header)), stream: deflate(packed)},
+	)
+	if lines := pdfLines(pdf, 2); len(lines) == 0 || lines[0] != "Government of India – Ministry of Culture" {
+		t.Fatalf("first line: %q", lines)
+	}
+	want := "Closure of grant recommended to grantees selected under 45th Meeting of CFPGS."
+	if got := describeDocument(pdf, "application/pdf"); got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestPDFWithoutUsableSubject(t *testing.T) {
+	scanned := buildPDF(
+		testObj{num: 1, dict: "<< /Type /Catalog /Pages 2 0 R >>"},
+		testObj{num: 2, dict: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"},
+		testObj{num: 3, dict: "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>"},
+		testObj{num: 4, stream: []byte("q 500 0 0 700 50 50 cm /Im1 Do Q")},
+		testObj{num: 5, dict: "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode", stream: []byte{0xff, 0xd8, 0xff, 0xd9}},
+	)
+	for name, pdf := range map[string][]byte{
+		"scanned page":       scanned,
+		"misspelt by OCR":    simplePDF("Subjcct:- BLrclget E,stinrates clulin-u the fluancial year"),
+		"garbled by OCR":     simplePDF("Subject: BLrclget E,stinrates ClLrltL IVlirr istry of Cultrre"),
+		"no subject line":    simplePDF("CULTURAL FUNCTION AND PRODUCTION GRANT SCHEME", "Guidelines"),
+		"not a section head": simplePDF("PART II", "Sub-section (ii) of the Gazette of India"),
+		"malformed":          []byte("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R\nstream\n\x00\x01"),
+		"encrypted":          append(simplePDF("Subject: Release of grant"), []byte("\n<< /Encrypt 9 0 R >>")...),
+	} {
+		if got := describeDocument(pdf, "application/pdf"); got != "" {
+			t.Errorf("%s: want no description, got %q", name, got)
+		}
+	}
+}
+
+func TestHTMLSummary(t *testing.T) {
+	cases := []struct{ name, page, want string }{
+		{"own summary",
+			`<html><head><title>Release</title><meta property="og:description" content="The Ministry of Culture released &#8377;12 crore to 40 Akademis under KSVY."></head><body><p>x</p></body></html>`,
+			"The Ministry of Culture released ₹12 crore to 40 Akademis under KSVY."},
+		{"summary cut off by the site is completed from the page",
+			`<html><head><meta property="og:description" content="The Ministry of Education today approved central assistance of Rs 410 crore for PM POSH"></head>
+			<body><div>Ministry of Education</div><p>The Ministry of Education today approved central assistance of Rs&nbsp;410 crore for PM POSHAN in 12 States. The funds will be released in two instalments.</p></body></html>`,
+			"The Ministry of Education today approved central assistance of Rs 410 crore for PM POSHAN in 12 States."},
+		{"site-wide description falls back to the first real paragraph",
+			`<html><head><title>Notice</title><meta name="description" content="Ministry of Culture"></head>
+			<body><p>Home</p><p>Applications are invited from cultural organisations for the Building Grants scheme for the year 2026-27 until 31 January.</p></body></html>`,
+			"Applications are invited from cultural organisations for the Building Grants scheme for the year 2026-27 until 31 January."},
+		{"nothing to say", `<html><body><a href="/x">x</a></body></html>`, ""},
+	}
+	for _, c := range cases {
+		if got := describeDocument([]byte(c.page), "text/html; charset=utf-8"); got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestOneLine(t *testing.T) {
+	s := "Funds released vide order No. 12/2026 dated 1.11.2026 to the State Government of Assam. The amount must be used within the year."
+	if got, want := oneLine(s, descriptionMax), "Funds released vide order No. 12/2026 dated 1.11.2026 to the State Government of Assam."; got != want {
+		t.Errorf("sentence cut: got %q", got)
+	}
+	long := strings.Repeat("grant ", 60)
+	if got := oneLine(long, 50); len([]rune(got)) > 51 || !strings.HasSuffix(got, "…") {
+		t.Errorf("length cut: got %q", got)
+	}
+}
+
+func TestFormatMessageShowsDescription(t *testing.T) {
+	msg := FormatMessage([]Finding{{Kind: "grant", Source: "culture-cfpg", Ministry: "Ministry of Culture",
+		Title: "Closure45thmeetingcases", URL: "https://culture.gov.in/files/c.pdf",
+		Description: "Closure of grant recommended to grantees selected under 45th Meeting of CFPGS."}}, time.Now())
+	if !strings.Contains(msg, "https://culture.gov.in/files/c.pdf\n  Closure of grant recommended to grantees selected under 45th Meeting of CFPGS.") {
+		t.Fatalf("description missing or misplaced:\n%s", msg)
+	}
+	same := FormatMessage([]Finding{{Kind: "grant", Title: "Annual Report", URL: "https://x/a.pdf", Description: "Annual report"}}, time.Now())
+	if strings.Count(strings.ToLower(same), "annual report") != 1 {
+		t.Fatalf("a description that repeats the title should be left out:\n%s", same)
+	}
+}
+
+// A composite font without a ToUnicode map draws glyph numbers, not letters:
+// reading them as text would produce gibberish, so nothing must come out.
+func TestPDFCompositeFontWithoutMap(t *testing.T) {
+	pdf := buildPDF(
+		testObj{num: 1, dict: "<< /Type /Catalog /Pages 2 0 R >>"},
+		testObj{num: 2, dict: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"},
+		testObj{num: 3, dict: "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"},
+		testObj{num: 4, stream: []byte("BT /F1 12 Tf 72 700 Td " + cidHex("Subject: Release of grant to Sahitya Akademi") + " Tj ET")},
+		testObj{num: 5, dict: "<< /Type /Font /Subtype /Type0 /BaseFont /Mangal /Encoding /Identity-H >>"},
+	)
+	if lines := pdfLines(pdf, 2); len(lines) != 0 {
+		t.Fatalf("want no text from unmapped glyph codes, got %q", lines)
 	}
 }

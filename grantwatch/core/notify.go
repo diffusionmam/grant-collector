@@ -201,6 +201,11 @@ func FormatMessage(batch []Finding, now time.Time) string {
 					fmt.Fprintf(&b, "  %s%s\n", prefix, a.Summary)
 				}
 			}
+			if f.Analysis == nil || f.Analysis.Summary == "" {
+				if s := f.oneLiner(); s != "" {
+					fmt.Fprintf(&b, "  %s\n", s)
+				}
+			}
 		}
 	}
 	if len(health) > 0 {
@@ -213,6 +218,20 @@ func FormatMessage(batch []Finding, now time.Time) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// oneLiner says what a document is: Claude's summary when the analyst ran,
+// otherwise the description read from the document. It is empty when it
+// would only repeat the title.
+func (f Finding) oneLiner() string {
+	s := f.Description
+	if f.Analysis != nil && f.Analysis.Summary != "" {
+		s = f.Analysis.Summary
+	}
+	if strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(f.Title)) {
+		return ""
+	}
+	return s
 }
 
 func analysisLine(a *Analysis) string {

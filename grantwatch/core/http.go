@@ -237,6 +237,9 @@ func (s *Server) slackLatest(ctx context.Context, n int) string {
 				fmt.Fprintf(&b, "   %s\n", slackEscape(line))
 			}
 		}
+		if s := f.oneLiner(); s != "" {
+			fmt.Fprintf(&b, "   %s\n", slackEscape(s))
+		}
 	}
 	if shown == 0 {
 		return "No new grant releases recorded yet. The first run only records what is already published; alerts start with the next new document."

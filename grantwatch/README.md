@@ -37,6 +37,16 @@ grantwatch also **obeys robots.txt**, checked once a day. If a site disallows a 
 
 The government sites changed in 2026. The Ministry of Culture moved from indiaculture.gov.in, which no longer accepts connections, to culture.gov.in. The Ministry of Education rebuilt education.gov.in as a JavaScript app, and dsel.education.gov.in now serves the UDISE+ app. grantwatch reads the HTML a server sends, not pages a browser builds with JavaScript, so those Education pages cannot be watched, and `-diagnose` labels such pages `js_rendered`. Ministry of Education announcements still arrive through the PIB feed. If you find another Education listing page that works without JavaScript, add it to `core/config.json`.
 
+### What an alert contains
+
+Each new document is listed with its title, its public link on the ministry's site, and, where the document allows, a one-line description read from the document itself. No API key or paid service is involved.
+
+- **Web pages**, such as PIB releases: the page's own summary. If the site cuts that summary short, the sentence is completed from the page.
+- **PDF orders and notices**: the "Subject:" line (also "Sub.:" or "विषय:"), with a trailing "– reg." removed.
+- **Scanned PDFs** are images with no text in them, so they get no description and keep the ministry's title. Text from a badly scanned document that comes out garbled is left out rather than shown.
+
+With `ANTHROPIC_API_KEY` set, Claude's summary and the amounts it extracts are shown instead.
+
 ## Deploy on Vercel
 
 1. **Push this folder to a GitHub repo** and import it at vercel.com/new. If this folder sits inside the repo rather than at its top level, open **Settings → Build and Deployment** in Vercel and set **Root Directory** to the folder's name, so Vercel finds `go.mod` and `api/`. No other settings are needed: `vercel.json` selects the "Other" framework preset, Vercel builds the Go functions in `api/`, and it reads the Go version from `go.mod`. GitHub runs workflows only from `.github/workflows/` at the top level of the repo, so the hourly workflow must live there.
@@ -101,7 +111,7 @@ The sources are in `core/config.json`, which is compiled into the binary. Edit i
 
 When a source fails 6 checks in a row, grantwatch sends one "Source health warning", so a broken page never looks like a quiet week.
 
-The `analyst` block controls PDF analysis, which runs only when `ANTHROPIC_API_KEY` is set. `model` is the Claude model (`claude-haiku-5-5`). `effort` is how much the model reasons before answering: `low` by default, and `medium` or `high` for documents with complicated tables. `workers` is how many documents are analysed at once, and `max_doc_mb` is the largest document it will download.
+The `analyst` block controls PDF analysis, which runs only when `ANTHROPIC_API_KEY` is set. `model` is the Claude model (`claude-haiku-5-5`). `effort` is how much the model reasons before answering: `low` by default, and `medium` or `high` for documents with complicated tables. `workers` is how many new documents are downloaded at once, both for their one-line descriptions and for analysis, and `max_doc_mb` is the largest document grantwatch will download.
 
 ## Endpoints
 

@@ -14,14 +14,17 @@ import (
 
 // Finding is what flows down the pipeline: watcher -> analyst -> notifier.
 type Finding struct {
-	Kind     string    `json:"kind"` // "grant" or "health"
-	Source   string    `json:"source"`
-	Ministry string    `json:"ministry"`
-	Title    string    `json:"title"`
-	URL      string    `json:"url,omitempty"`
-	Date     string    `json:"date,omitempty"`
-	FoundAt  time.Time `json:"found_at"`
-	Analysis *Analysis `json:"analysis,omitempty"`
+	Kind     string `json:"kind"` // "grant" or "health"
+	Source   string `json:"source"`
+	Ministry string `json:"ministry"`
+	Title    string `json:"title"`
+	URL      string `json:"url,omitempty"`
+	Date     string `json:"date,omitempty"`
+	// Description is a one-line summary read from the document itself: a web
+	// page's own summary, or a PDF order's "Subject:" line.
+	Description string    `json:"description,omitempty"`
+	FoundAt     time.Time `json:"found_at"`
+	Analysis    *Analysis `json:"analysis,omitempty"`
 
 	insecureTLS bool // carried so the analyst fetches the document the same way
 }

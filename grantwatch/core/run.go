@@ -15,7 +15,10 @@ type RunOptions struct {
 
 // Run wires the swarm together:
 //
-//	watchers (1 per source) ──► analysts (optional, Claude) ──► notifier
+//	watchers (1 per source) ──► describers (+ Claude analyst, optional) ──► notifier
+//
+// Each new document is downloaded once: the describer reads its one-line
+// description from it, and the analyst, when enabled, sends it to Claude.
 //
 // In Once mode it returns a report per source; otherwise it runs until ctx ends.
 func Run(ctx context.Context, cfg *Config, store *Store, backend Backend, opts RunOptions) []SourceReport {
@@ -41,18 +44,18 @@ func Run(ctx context.Context, cfg *Config, store *Store, backend Backend, opts R
 		close(notifyDone)
 	}()
 
-	workers := 1
-	if analyst != nil {
-		workers = cfg.Analyst.Workers
-	}
+	docBytes := int64(cfg.Analyst.MaxDocMB) << 20
 	var awg sync.WaitGroup
-	for i := 0; i < workers; i++ {
+	for i := 0; i < cfg.Analyst.Workers; i++ {
 		awg.Add(1)
 		go func() {
 			defer awg.Done()
 			for f := range findings {
-				if analyst != nil {
-					analyst.Enrich(ctx, &f)
+				if doc := fetchDocument(ctx, fetcher, &f, docBytes, log); doc != nil {
+					f.Description = describeDocument(doc.Body, doc.ContentType)
+					if analyst != nil {
+						analyst.enrichDoc(ctx, &f, doc)
+					}
 				}
 				enriched <- f
 			}
